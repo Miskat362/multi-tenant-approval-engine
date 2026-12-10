@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+vendor/
+.venv/
+venv/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+
+# Build / cache
+dist/
+build/
+.next/
+.cache/
+.turbo/
+*.log
+.DS_Store
+Thumbs.db
+
+# Tooling caches
+*.pyc
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+coverage/
