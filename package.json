@@ -1,0 +1,27 @@
+{
+  "name": "multi-tenant-approval-engine",
+  "private": true,
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "db:migrate": "pnpm --filter @approval-engine/db migrate",
+    "db:seed": "pnpm --filter @approval-engine/db seed",
+    "dev:api": "pnpm --filter @approval-engine/api dev",
+    "dev:worker": "pnpm --filter @approval-engine/worker dev",
+    "dev:web": "pnpm --filter @approval-engine/web dev",
+    "build": "pnpm --filter @approval-engine/web build"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.18.0",
+    "eslint": "^9.18.0",
+    "prettier": "^3.4.2",
+    "typescript": "^5.7.3",
+    "typescript-eslint": "^8.20.0",
+    "vitest": "^3.0.4"
+  }
+}

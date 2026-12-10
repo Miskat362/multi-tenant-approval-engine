@@ -1,0 +1,22 @@
+{
+  "name": "@approval-engine/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@approval-engine/db": "workspace:*",
+    "@approval-engine/shared": "workspace:*",
+    "bullmq": "^5.40.1",
+    "ioredis": "^5.5.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.4",
+    "tsx": "^4.19.2"
+  }
+}

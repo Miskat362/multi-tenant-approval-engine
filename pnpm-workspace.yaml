@@ -1,0 +1,10 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+
+minimumReleaseAge: 0
+
+allowBuilds:
+  argon2: true
+  esbuild: true
+  msgpackr-extract: true
