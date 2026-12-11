@@ -6,7 +6,10 @@ import { ZodError } from 'zod';
 import type { DbInstance, UserTenantSummary } from '@approval-engine/db';
 import { loadEnv } from './env';
 import { AppError, getPgErrorCode } from './lib/errors';
+import type { LoadTenantContextFn } from './plugins/rbac';
 import { registerAuthRoutes } from './routes/auth';
+import { registerMembersRoutes } from './routes/members';
+import { registerRolesRoutes } from './routes/roles';
 
 export interface AppDeps {
   jwtSecret?: string;
@@ -14,6 +17,7 @@ export interface AppDeps {
   isProduction?: boolean;
   db?: DbInstance;
   getUserTenantsFn?: (userId: string) => Promise<UserTenantSummary[]>;
+  loadTenantContextFn?: LoadTenantContextFn;
   skipDbStartupCheck?: boolean;
 }
 
@@ -90,6 +94,18 @@ export async function buildApp(deps: AppDeps = {}): Promise<FastifyInstance> {
     isProduction,
     db: deps.db,
     getUserTenantsFn: deps.getUserTenantsFn,
+  });
+
+  await registerRolesRoutes(app, {
+    jwtSecret,
+    db: deps.db,
+    loadTenantContextFn: deps.loadTenantContextFn,
+  });
+
+  await registerMembersRoutes(app, {
+    jwtSecret,
+    db: deps.db,
+    loadTenantContextFn: deps.loadTenantContextFn,
   });
 
   return app;
