@@ -9,6 +9,7 @@ import { AppError, getPgErrorCode } from './lib/errors';
 import type { LoadTenantContextFn } from './plugins/rbac';
 import { registerAuthRoutes } from './routes/auth';
 import { registerMembersRoutes } from './routes/members';
+import { registerPoliciesRoutes } from './routes/policies';
 import { registerRolesRoutes } from './routes/roles';
 
 export interface AppDeps {
@@ -103,6 +104,12 @@ export async function buildApp(deps: AppDeps = {}): Promise<FastifyInstance> {
   });
 
   await registerMembersRoutes(app, {
+    jwtSecret,
+    db: deps.db,
+    loadTenantContextFn: deps.loadTenantContextFn,
+  });
+
+  await registerPoliciesRoutes(app, {
     jwtSecret,
     db: deps.db,
     loadTenantContextFn: deps.loadTenantContextFn,
