@@ -78,3 +78,41 @@ export async function withTenantTx<T>(
     return fn(tx);
   });
 }
+
+export interface UserTenantSummary {
+  tenantId: string;
+  organizationName: string;
+  organizationSlug: string;
+  roleId: string;
+  roleName: string;
+  department: string;
+  status: 'ACTIVE' | 'SUSPENDED';
+}
+
+export async function getUserTenants(
+  userId: string,
+  db: DbInstance = getRuntimeDb(),
+): Promise<UserTenantSummary[]> {
+  if (!UUID_REGEX.test(userId)) {
+    throw new Error(`Invalid userId UUID: ${userId}`);
+  }
+  const result = await db.execute<{
+    tenant_id: string;
+    organization_name: string;
+    organization_slug: string;
+    role_id: string;
+    role_name: string;
+    department: string;
+    status: 'ACTIVE' | 'SUSPENDED';
+  }>(sql`SELECT * FROM get_user_tenants(${userId}::uuid)`);
+
+  return result.rows.map((row) => ({
+    tenantId: row.tenant_id,
+    organizationName: row.organization_name,
+    organizationSlug: row.organization_slug,
+    roleId: row.role_id,
+    roleName: row.role_name,
+    department: row.department,
+    status: row.status,
+  }));
+}

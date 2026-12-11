@@ -72,8 +72,10 @@ CREATE POLICY tenant_isolation_policy ON <table_name>
 
 Using `NULLIF(..., '')::uuid` ensures that if `app.current_tenant_id` is unset or empty, the expression evaluates to `NULL`, causing all `SELECT`s to return 0 rows and all `INSERT`/`UPDATE`/`DELETE` statements to fail closed with a Postgres RLS violation.
 
-### 2.5 Cross-Tenant Outbox Relay Boundary
-`apps/worker` must claim pending `outbox_events` across tenants without giving `app_runtime` global `BYPASSRLS`. A narrow `SECURITY DEFINER` function owned by `app_migrator` (`claim_pending_outbox_events(batch_size INT)`) atomically selects up to `batch_size` due rows using `FOR UPDATE SKIP LOCKED`, marks them `ENQUEUED`, and returns them. Subsequent webhook endpoint lookup and `webhook_deliveries` inserts run strictly inside `withTenantTx(event.tenant_id, ...)`.
+### 2.5 Cross-Tenant Functions (`SECURITY DEFINER`)
+Two narrow `SECURITY DEFINER` functions owned by `app_migrator` (with `SET search_path = public` and `EXECUTE` granted only to `app_runtime`) handle the only two legitimate cross-tenant operations without giving `app_runtime` `BYPASSRLS`:
+1. `claim_pending_outbox_events(batch_size INT)` — atomically claims due `PENDING` outbox rows using `FOR UPDATE SKIP LOCKED`, marks them `ENQUEUED`, and returns them to `apps/worker`; webhook endpoint lookup and `webhook_deliveries` inserts still run inside `withTenantTx(event.tenant_id)`.
+2. `get_user_tenants(p_user_id UUID)` — returns only the authenticated caller's own `(tenant_id, organization_name, role_id, role_name, department, status)` rows for `/auth/login`, `/auth/me`, and `/auth/switch-tenant`.
 
 ---
 
