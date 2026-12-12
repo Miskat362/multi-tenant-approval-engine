@@ -10,6 +10,7 @@ import type { LoadTenantContextFn } from './plugins/rbac';
 import { registerAuthRoutes } from './routes/auth';
 import { registerMembersRoutes } from './routes/members';
 import { registerPoliciesRoutes } from './routes/policies';
+import { registerRequestsRoutes } from './routes/requests';
 import { registerRolesRoutes } from './routes/roles';
 
 export interface AppDeps {
@@ -110,6 +111,12 @@ export async function buildApp(deps: AppDeps = {}): Promise<FastifyInstance> {
   });
 
   await registerPoliciesRoutes(app, {
+    jwtSecret,
+    db: deps.db,
+    loadTenantContextFn: deps.loadTenantContextFn,
+  });
+
+  await registerRequestsRoutes(app, {
     jwtSecret,
     db: deps.db,
     loadTenantContextFn: deps.loadTenantContextFn,
