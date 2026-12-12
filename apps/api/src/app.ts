@@ -7,6 +7,7 @@ import type { DbInstance, UserTenantSummary } from '@approval-engine/db';
 import { loadEnv } from './env';
 import { AppError, getPgErrorCode } from './lib/errors';
 import type { LoadTenantContextFn } from './plugins/rbac';
+import { registerAuditRoutes } from './routes/audit';
 import { registerAuthRoutes } from './routes/auth';
 import { registerMembersRoutes } from './routes/members';
 import { registerPoliciesRoutes } from './routes/policies';
@@ -117,6 +118,12 @@ export async function buildApp(deps: AppDeps = {}): Promise<FastifyInstance> {
   });
 
   await registerRequestsRoutes(app, {
+    jwtSecret,
+    db: deps.db,
+    loadTenantContextFn: deps.loadTenantContextFn,
+  });
+
+  await registerAuditRoutes(app, {
     jwtSecret,
     db: deps.db,
     loadTenantContextFn: deps.loadTenantContextFn,
