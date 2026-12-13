@@ -16,6 +16,7 @@ dist/
 build/
 .next/
 next-env.d.ts
+*.tsbuildinfo
 .cache/
 .turbo/
 *.log
