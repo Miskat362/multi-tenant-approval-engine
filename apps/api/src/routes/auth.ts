@@ -221,10 +221,26 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
     }
 
     const memberships = await listTenants(user.id);
+    const activeMembership = memberships.find((m) => m.tenantId === request.auth!.activeTenantId);
+    const activePermissions = activeMembership
+      ? await withTenantTx(
+          activeMembership.tenantId,
+          async (tx) => {
+            const rows = await tx
+              .select({ permission: rolePermissions.permission })
+              .from(rolePermissions)
+              .where(eq(rolePermissions.roleId, activeMembership.roleId));
+            return rows.map((r) => r.permission);
+          },
+          db,
+        )
+      : [];
+
     return {
       user,
       activeTenantId: request.auth!.activeTenantId,
       memberships,
+      activePermissions,
     };
   });
 
