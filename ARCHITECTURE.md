@@ -123,9 +123,9 @@ Two narrow `SECURITY DEFINER` functions owned by `app_migrator` (with `SET searc
 - Administration: `policy:manage`, `role:manage`, `member:manage`, `audit:read`, `webhook:manage`
 
 ### 4.2 Fastify Guard Pipeline
-1. **`authenticate`**: Verifies JWT (HTTP-only cookie or `Authorization: Bearer`) and attaches `{ userId, activeTenantId }`.
-2. **`withTenantContext`**: Opens `withTenantTx(activeTenantId)` and loads the caller's active `tenant_memberships` + `role_permissions` into `request.tenantCtx`. Suspended or missing memberships fail with `403 Forbidden`.
-3. **`requirePermission(permission)`**: Checks `request.tenantCtx.permissions.has(permission)` before executing route logic; returns `403 Forbidden` with structured error code `ERR_FORBIDDEN`.
+1. **`makeAuthenticateHook` (`authenticate`):** Verifies JWT (HTTP-only cookie or `Authorization: Bearer`) and attaches `{ userId, activeTenantId }` to `request.auth`.
+2. **`makeTenantExecutor` (`withAuthorizedTenantTx`):** Opens `withTenantTx(activeTenantId)` and loads the caller's active `tenant_memberships` + `role_permissions` via `loadTenantContextFromTx`. Suspended or missing memberships fail with `403 Forbidden`.
+3. **`checkPermissionSet(ctx, required, mode)`:** Checks `ctx.permissions` (`'all'` or `'any'`) before executing route logic inside the same RLS transaction; returns `403 Forbidden` with structured error code `ERR_FORBIDDEN`.
 
 ---
 

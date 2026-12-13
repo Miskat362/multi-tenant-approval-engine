@@ -14,13 +14,13 @@ Fullstack Multi-Tenant B2B SaaS (`pnpm` workspace monorepo) — **Multi-Tenant E
 - **Language:** TypeScript 5.x (`strict: true`, `noUncheckedIndexedAccess: true`), Node.js 22 LTS
 - **Package Manager:** `pnpm` workspaces
 - **Frontend:** Next.js 15 (App Router, React 19)
-- **Backend API:** Fastify 5 (`@fastify/cookie`, `@fastify/cors`, `@fastify/rate-limit`, `fastify-type-provider-zod`)
+- **Backend API:** Fastify 5 (`@fastify/cookie`, `@fastify/cors`, `@fastify/rate-limit`, `zod`)
 - **Background Jobs:** BullMQ 5 + `ioredis`
 - **Testing:** Vitest (unit + real PostgreSQL/Redis integration tests)
 
 ## Database, Auth & APIs
 - **Primary Database:** PostgreSQL 16 (local Docker Compose; Neon PostgreSQL on cloud free tier)
-- **ORM & Migrations:** Drizzle ORM (`postgres` / `node-postgres` driver) with SQL-first migrations for `ENABLE/FORCE ROW LEVEL SECURITY`, `app_runtime` role isolation, and `REVOKE UPDATE/DELETE` audit protections
+- **ORM & Migrations:** Drizzle ORM (`pg` / `node-postgres` driver) with SQL-first migrations for `ENABLE/FORCE ROW LEVEL SECURITY`, `app_runtime` role isolation, and `REVOKE UPDATE/DELETE` audit protections
 - **Queue / Cache Broker:** Redis 7 (local Docker Compose; Redis Cloud free tier)
 - **Authentication:** Argon2id password hashing (`argon2`), signed JWT (`jose`) stored in HTTP-only cookies with Bearer token header support for programmatic/API testing
 - **API Style:** Versioned REST JSON (`/api/v1/*`) validated end-to-end with Zod schemas from `packages/shared`

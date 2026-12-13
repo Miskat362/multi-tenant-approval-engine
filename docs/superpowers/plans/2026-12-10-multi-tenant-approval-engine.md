@@ -37,10 +37,10 @@
 - Create: `apps/worker/package.json`, `apps/worker/tsconfig.json`
 - Create: `apps/web/package.json`, `apps/web/tsconfig.json`
 
-- [ ] **Step 1:** Create root workspace manifests, TypeScript base config (`strict`, `noUncheckedIndexedAccess`), ESLint/Prettier config, `.env.example`, and `docker-compose.yml` (Postgres 16 + Redis 7).
-- [ ] **Step 2:** Create package manifests and `tsconfig.json` for `packages/shared`, `packages/db`, `apps/api`, `apps/worker`, `apps/web`.
-- [ ] **Step 3:** Run `pnpm install` and verify workspace links resolve cleanly (`pnpm -r exec true`).
-- [ ] **Step 4:** Commit: `chore: scaffold pnpm monorepo, tooling, and docker compose`
+- [x] **Step 1:** Create root workspace manifests, TypeScript base config (`strict`, `noUncheckedIndexedAccess`), ESLint/Prettier config, `.env.example`, and `docker-compose.yml` (Postgres 16 + Redis 7).
+- [x] **Step 2:** Create package manifests and `tsconfig.json` for `packages/shared`, `packages/db`, `apps/api`, `apps/worker`, `apps/web`.
+- [x] **Step 3:** Run `pnpm install` and verify workspace links resolve cleanly (`pnpm -r exec true`).
+- [x] **Step 4:** Commit: `chore: scaffold pnpm monorepo, tooling, and docker compose`
 
 ---
 
@@ -56,11 +56,11 @@
 **Interfaces:**
 - Produces: `PERMISSIONS`, `Permission`, `RequestType`, `RequestStatus`, `StepStatus`, `PolicyCondition`, `PolicyStep`, `evaluateApprovalPolicy(policies, input)`, `canTransition(from, action)`, `resolveApprovalAction(currentStatus, currentStepOrder, totalSteps, decision)`.
 
-- [ ] **Step 1:** Write failing unit tests in `packages/shared/test/rule-evaluator.test.ts` and `packages/shared/test/state-machine.test.ts` covering priority matching, amount bounds (`minAmountCents`/`maxAmountCents`), department filtering, no-match returning `null`, valid/invalid transitions, and intermediate vs final step approval outcomes.
-- [ ] **Step 2:** Run `pnpm --filter @approval-engine/shared test` — Expected: FAIL (modules missing).
-- [ ] **Step 3:** Implement `permissions.ts`, `schemas.ts`, `state-machine.ts`, `rule-evaluator.ts`, and `index.ts`.
-- [ ] **Step 4:** Run `pnpm --filter @approval-engine/shared test && pnpm --filter @approval-engine/shared typecheck` — Expected: PASS.
-- [ ] **Step 5:** Commit: `feat(shared): add permissions catalog, zod schemas, state machine, and rule evaluator`
+- [x] **Step 1:** Write failing unit tests in `packages/shared/test/rule-evaluator.test.ts` and `packages/shared/test/state-machine.test.ts` covering priority matching, amount bounds (`minAmountCents`/`maxAmountCents`), department filtering, no-match returning `null`, valid/invalid transitions, and intermediate vs final step approval outcomes.
+- [x] **Step 2:** Run `pnpm --filter @approval-engine/shared test` — Expected: FAIL (modules missing).
+- [x] **Step 3:** Implement `permissions.ts`, `schemas.ts`, `state-machine.ts`, `rule-evaluator.ts`, and `index.ts`.
+- [x] **Step 4:** Run `pnpm --filter @approval-engine/shared test && pnpm --filter @approval-engine/shared typecheck` — Expected: PASS.
+- [x] **Step 5:** Commit: `feat(shared): add permissions catalog, zod schemas, state machine, and rule evaluator`
 
 ---
 
@@ -77,11 +77,11 @@
 - Consumes: `packages/shared` types (`RequestType`, `RequestStatus`, `StepStatus`, `PolicyCondition`, `PolicyStep`).
 - Produces: Drizzle tables (`users`, `organizations`, `roles`, `rolePermissions`, `tenantMemberships`, `approvalPolicies`, `approvalRequests`, `approvalSteps`, `auditLogs`, `outboxEvents`, `webhookEndpoints`, `webhookDeliveries`), `withTenantTx(tenantId, fn)`, `migratorDb`, `runtimeDb`, `canonicalJson(value)`, `computeAuditHash(input)`, `verifyAuditChain(rows)`.
 
-- [ ] **Step 1:** Write failing tests in `packages/db/test/audit-hash.test.ts` asserting deterministic `canonicalJson` regardless of key insertion order, SHA-256 hash chaining from genesis `'0'.repeat(64)`, and `verifyAuditChain` detecting modified payload or broken `prev_hash`.
-- [ ] **Step 2:** Run `pnpm --filter @approval-engine/db test` — Expected: FAIL.
-- [ ] **Step 3:** Implement `audit-hash.ts`, `schema.ts`, `client.ts`, `drizzle.config.ts`, `index.ts`.
-- [ ] **Step 4:** Run `pnpm --filter @approval-engine/db test && pnpm --filter @approval-engine/db typecheck` — Expected: PASS.
-- [ ] **Step 5:** Commit: `feat(db): add drizzle schema, tenant tx wrapper, and sha256 audit hash utilities`
+- [x] **Step 1:** Write failing tests in `packages/db/test/audit-hash.test.ts` asserting deterministic `canonicalJson` regardless of key insertion order, SHA-256 hash chaining from genesis `'0'.repeat(64)`, and `verifyAuditChain` detecting modified payload or broken `prev_hash`.
+- [x] **Step 2:** Run `pnpm --filter @approval-engine/db test` — Expected: FAIL.
+- [x] **Step 3:** Implement `audit-hash.ts`, `schema.ts`, `client.ts`, `drizzle.config.ts`, `index.ts`.
+- [x] **Step 4:** Run `pnpm --filter @approval-engine/db test && pnpm --filter @approval-engine/db typecheck` — Expected: PASS.
+- [x] **Step 5:** Commit: `feat(db): add drizzle schema, tenant tx wrapper, and sha256 audit hash utilities`
 
 ---
 
@@ -97,10 +97,10 @@
 - Consumes: `packages/db` (`migratorDb`, `runtimeDb`, `withTenantTx`, schema tables).
 - Produces: Idempotent migration runner, `seed()` creating 2 tenants (`Acme Corp`, `Globex Inc`), custom roles, policies, and demo users, plus DB-level RLS & audit immutability integration suite.
 
-- [ ] **Step 1:** Write `0000_initial_schema.sql` and `0001_rls_and_security.sql` (`app_runtime` role, `ENABLE/FORCE ROW LEVEL SECURITY` with `NULLIF`, `REVOKE UPDATE, DELETE, TRUNCATE ON audit_logs`, `claim_pending_outbox_events` `SECURITY DEFINER`).
-- [ ] **Step 2:** Write `migrate.ts`, `seed.ts`, and `rls-isolation.integration.test.ts` (tests: unset `app.current_tenant_id` returns 0 rows & fails insert; Tenant A cannot read/write Tenant B rows; `app_runtime` cannot `UPDATE`/`DELETE` `audit_logs`).
-- [ ] **Step 3:** Run `pnpm --filter @approval-engine/db typecheck` (and run integration test if `DATABASE_URL` is available).
-- [ ] **Step 4:** Commit: `feat(db): add SQL RLS security migrations, multi-tenant seed, and isolation tests`
+- [x] **Step 1:** Write `0000_initial_schema.sql` and `0001_rls_and_security.sql` (`app_runtime` role, `ENABLE/FORCE ROW LEVEL SECURITY` with `NULLIF`, `REVOKE UPDATE, DELETE, TRUNCATE ON audit_logs`, `claim_pending_outbox_events` `SECURITY DEFINER`).
+- [x] **Step 2:** Write `migrate.ts`, `seed.ts`, and `rls-isolation.integration.test.ts` (tests: unset `app.current_tenant_id` returns 0 rows & fails insert; Tenant A cannot read/write Tenant B rows; `app_runtime` cannot `UPDATE`/`DELETE` `audit_logs`).
+- [x] **Step 3:** Run `pnpm --filter @approval-engine/db typecheck` (and run integration test if `DATABASE_URL` is available).
+- [x] **Step 4:** Commit: `feat(db): add SQL RLS security migrations, multi-tenant seed, and isolation tests`
 
 ---
 
@@ -109,11 +109,11 @@
 - Create: `apps/api/src/env.ts`, `apps/api/src/lib/auth.ts`, `apps/api/src/lib/errors.ts`, `apps/api/src/plugins/auth.ts`, `apps/api/src/routes/auth.ts`, `apps/api/src/app.ts`, `apps/api/src/server.ts`
 - Test: `apps/api/test/auth.test.ts`
 
-- [ ] **Step 1:** Write failing tests for password hashing/verification, JWT signing/verification, `/health`, and auth route validation (`/api/v1/auth/login`, `/register`, `/me`, `/switch-tenant`, `/logout`).
-- [ ] **Step 2:** Run `pnpm --filter @approval-engine/api test` — Expected: FAIL.
-- [ ] **Step 3:** Implement Fastify server, Zod error mapping, Argon2id + `jose` JWT helper, auth plugin, and auth routes.
-- [ ] **Step 4:** Run `pnpm --filter @approval-engine/api test && pnpm --filter @approval-engine/api typecheck` — Expected: PASS.
-- [ ] **Step 5:** Commit: `feat(api): add fastify server, argon2id jwt auth, and tenant switching`
+- [x] **Step 1:** Write failing tests for password hashing/verification, JWT signing/verification, `/health`, and auth route validation (`/api/v1/auth/login`, `/register`, `/me`, `/switch-tenant`, `/logout`).
+- [x] **Step 2:** Run `pnpm --filter @approval-engine/api test` — Expected: FAIL.
+- [x] **Step 3:** Implement Fastify server, Zod error mapping, Argon2id + `jose` JWT helper, auth plugin, and auth routes.
+- [x] **Step 4:** Run `pnpm --filter @approval-engine/api test && pnpm --filter @approval-engine/api typecheck` — Expected: PASS.
+- [x] **Step 5:** Commit: `feat(api): add fastify server, argon2id jwt auth, and tenant switching`
 
 ---
 
@@ -123,11 +123,11 @@
 - Modify: `apps/api/src/app.ts`
 - Test: `apps/api/test/rbac.test.ts`
 
-- [ ] **Step 1:** Write failing tests verifying `requirePermission` blocks missing permissions (`403`), blocks suspended/missing tenant memberships (`403`), and validates custom role permission payloads.
-- [ ] **Step 2:** Run `pnpm --filter @approval-engine/api test` — Expected: FAIL.
-- [ ] **Step 3:** Implement `rbac.ts` (`runInTenantScope`, `requirePermission`), `roles.ts` (`GET/POST/PATCH/DELETE /api/v1/roles`), and `members.ts` (`GET/POST/PATCH /api/v1/members`).
-- [ ] **Step 4:** Run `pnpm --filter @approval-engine/api test && pnpm --filter @approval-engine/api typecheck` — Expected: PASS.
-- [ ] **Step 5:** Commit: `feat(api): add centralized rbac guards and custom roles/members endpoints`
+- [x] **Step 1:** Write failing tests verifying `requirePermission` blocks missing permissions (`403`), blocks suspended/missing tenant memberships (`403`), and validates custom role permission payloads.
+- [x] **Step 2:** Run `pnpm --filter @approval-engine/api test` — Expected: FAIL.
+- [x] **Step 3:** Implement `rbac.ts` (`runInTenantScope`, `requirePermission`), `roles.ts` (`GET/POST/PATCH/DELETE /api/v1/roles`), and `members.ts` (`GET/POST/PATCH /api/v1/members`).
+- [x] **Step 4:** Run `pnpm --filter @approval-engine/api test && pnpm --filter @approval-engine/api typecheck` — Expected: PASS.
+- [x] **Step 5:** Commit: `feat(api): add centralized rbac guards and custom roles/members endpoints`
 
 ---
 
@@ -137,11 +137,11 @@
 - Modify: `apps/api/src/app.ts`
 - Test: `apps/api/test/policies.test.ts`
 
-- [ ] **Step 1:** Write failing tests validating policy step ordering, `minAmountCents <= maxAmountCents`, role existence within tenant (rejecting foreign role IDs), and `policy:manage` enforcement.
-- [ ] **Step 2:** Run `pnpm --filter @approval-engine/api test` — Expected: FAIL.
-- [ ] **Step 3:** Implement `policies.ts` (`GET/POST/PATCH/DELETE /api/v1/policies`) with `audit_logs` writes on mutations.
-- [ ] **Step 4:** Run `pnpm --filter @approval-engine/api test && pnpm --filter @approval-engine/api typecheck` — Expected: PASS.
-- [ ] **Step 5:** Commit: `feat(api): add approval policies crud with tenant role validation`
+- [x] **Step 1:** Write failing tests validating policy step ordering, `minAmountCents <= maxAmountCents`, role existence within tenant (rejecting foreign role IDs), and `policy:manage` enforcement.
+- [x] **Step 2:** Run `pnpm --filter @approval-engine/api test` — Expected: FAIL.
+- [x] **Step 3:** Implement `policies.ts` (`GET/POST/PATCH/DELETE /api/v1/policies`) with `audit_logs` writes on mutations.
+- [x] **Step 4:** Run `pnpm --filter @approval-engine/api test && pnpm --filter @approval-engine/api typecheck` — Expected: PASS.
+- [x] **Step 5:** Commit: `feat(api): add approval policies crud with tenant role validation`
 
 ---
 
@@ -153,11 +153,11 @@
 - Modify: `apps/api/src/app.ts`
 - Test: `apps/api/test/request-state-machine.test.ts`
 
-- [ ] **Step 1:** Write failing tests covering: draft creation, submit snapshotting steps, self-approval rejection (`403`), wrong-role approval rejection (`403`), sequential multi-step approval to `APPROVED`, rejection skipping remaining steps, and `409 Conflict` on stale `expectedVersion` (including concurrent `Promise.all` approval race check).
-- [ ] **Step 2:** Run `pnpm --filter @approval-engine/api test` — Expected: FAIL.
-- [ ] **Step 3:** Implement `audit.service.ts` (using `pg_advisory_xact_lock` + `computeAuditHash`), `request.service.ts` (optimistic locking + step snapshotting + `outbox_events` insertion), and `requests.ts`.
-- [ ] **Step 4:** Run `pnpm --filter @approval-engine/api test && pnpm --filter @approval-engine/api typecheck` — Expected: PASS.
-- [ ] **Step 5:** Commit: `feat(api): add approval state machine, optimistic locking, and audit/outbox writes`
+- [x] **Step 1:** Write failing tests covering: draft creation, submit snapshotting steps, self-approval rejection (`403`), wrong-role approval rejection (`403`), sequential multi-step approval to `APPROVED`, rejection skipping remaining steps, and `409 Conflict` on stale `expectedVersion` (including concurrent `Promise.all` approval race check).
+- [x] **Step 2:** Run `pnpm --filter @approval-engine/api test` — Expected: FAIL.
+- [x] **Step 3:** Implement `audit.service.ts` (using `pg_advisory_xact_lock` + `computeAuditHash`), `request.service.ts` (optimistic locking + step snapshotting + `outbox_events` insertion), and `requests.ts`.
+- [x] **Step 4:** Run `pnpm --filter @approval-engine/api test && pnpm --filter @approval-engine/api typecheck` — Expected: PASS.
+- [x] **Step 5:** Commit: `feat(api): add approval state machine, optimistic locking, and audit/outbox writes`
 
 ---
 
@@ -167,11 +167,11 @@
 - Modify: `apps/api/src/app.ts`
 - Test: `apps/api/test/audit-verify.test.ts`
 
-- [ ] **Step 1:** Write failing tests for `GET /api/v1/audit` (paginated, `audit:read` protected) and `GET /api/v1/audit/verify` (valid chain vs tampered chain detection).
-- [ ] **Step 2:** Run `pnpm --filter @approval-engine/api test` — Expected: FAIL.
-- [ ] **Step 3:** Implement `audit.ts`.
-- [ ] **Step 4:** Run `pnpm --filter @approval-engine/api test && pnpm --filter @approval-engine/api typecheck` — Expected: PASS.
-- [ ] **Step 5:** Commit: `feat(api): add audit log endpoint and sha256 chain verifier`
+- [x] **Step 1:** Write failing tests for `GET /api/v1/audit` (paginated, `audit:read` protected) and `GET /api/v1/audit/verify` (valid chain vs tampered chain detection).
+- [x] **Step 2:** Run `pnpm --filter @approval-engine/api test` — Expected: FAIL.
+- [x] **Step 3:** Implement `audit.ts`.
+- [x] **Step 4:** Run `pnpm --filter @approval-engine/api test && pnpm --filter @approval-engine/api typecheck` — Expected: PASS.
+- [x] **Step 5:** Commit: `feat(api): add audit log endpoint and sha256 chain verifier`
 
 ---
 
@@ -182,11 +182,11 @@
 - Modify: `apps/api/src/app.ts`
 - Test: `apps/worker/test/signing.test.ts`, `apps/worker/test/webhook-worker.test.ts`
 
-- [ ] **Step 1:** Write failing tests for `signWebhookPayload()` / signature format (`t=<ts>,v1=<hex>`) and webhook dispatch handling (2xx marks `DISPATCHED`, 5xx throws to trigger BullMQ retry and logs `webhook_deliveries`).
-- [ ] **Step 2:** Run `pnpm --filter @approval-engine/worker test` — Expected: FAIL.
-- [ ] **Step 3:** Implement `webhooks.ts` (`GET/POST/DELETE /api/v1/webhooks` + `GET /api/v1/webhooks/deliveries`), `signing.ts`, `outbox-poller.ts`, `webhook-worker.ts`, `index.ts`.
-- [ ] **Step 4:** Run `pnpm --filter @approval-engine/worker test && pnpm --filter @approval-engine/worker typecheck && pnpm --filter @approval-engine/api typecheck` — Expected: PASS.
-- [ ] **Step 5:** Commit: `feat(worker): add webhook endpoints api, outbox poller, and bullmq dispatcher`
+- [x] **Step 1:** Write failing tests for `signWebhookPayload()` / signature format (`t=<ts>,v1=<hex>`) and webhook dispatch handling (2xx marks `DISPATCHED`, 5xx throws to trigger BullMQ retry and logs `webhook_deliveries`).
+- [x] **Step 2:** Run `pnpm --filter @approval-engine/worker test` — Expected: FAIL.
+- [x] **Step 3:** Implement `webhooks.ts` (`GET/POST/DELETE /api/v1/webhooks` + `GET /api/v1/webhooks/deliveries`), `signing.ts`, `outbox-poller.ts`, `webhook-worker.ts`, `index.ts`.
+- [x] **Step 4:** Run `pnpm --filter @approval-engine/worker test && pnpm --filter @approval-engine/worker typecheck && pnpm --filter @approval-engine/api typecheck` — Expected: PASS.
+- [x] **Step 5:** Commit: `feat(worker): add webhook endpoints api, outbox poller, and bullmq dispatcher`
 
 ---
 
@@ -194,9 +194,9 @@
 **Files:**
 - Create: `apps/web/next.config.ts`, `apps/web/src/app/layout.tsx`, `apps/web/src/app/globals.css`, `apps/web/src/lib/api.ts`, `apps/web/src/components/ui/*`, `apps/web/src/components/app-shell.tsx`, `apps/web/src/components/tenant-switcher.tsx`, `apps/web/src/app/login/page.tsx`, `apps/web/src/app/page.tsx`
 
-- [ ] **Step 1:** Set up Next.js App Router, Tailwind CSS, reusable shadcn-style UI primitives (`Button`, `Card`, `Badge`, `Dialog`, `Input`, `Select`, `Table`), typed API client (`api.ts`), login page (including 1-click seeded demo logins), and top-bar Tenant/Persona Switcher.
-- [ ] **Step 2:** Run `pnpm --filter @approval-engine/web typecheck && pnpm --filter @approval-engine/web build` — Expected: PASS.
-- [ ] **Step 3:** Commit: `feat(web): add next.js app shell, auth flow, and tenant/persona switcher`
+- [x] **Step 1:** Set up Next.js App Router, Tailwind CSS, reusable shadcn-style UI primitives (`Button`, `Card`, `Badge`, `Dialog`, `Input`, `Select`, `Table`), typed API client (`api.ts`), login page (including 1-click seeded demo logins), and top-bar Tenant/Persona Switcher.
+- [x] **Step 2:** Run `pnpm --filter @approval-engine/web typecheck && pnpm --filter @approval-engine/web build` — Expected: PASS.
+- [x] **Step 3:** Commit: `feat(web): add next.js app shell, auth flow, and tenant/persona switcher`
 
 ---
 
@@ -206,9 +206,9 @@
 - Create: `apps/web/src/app/admin/roles/page.tsx`, `apps/web/src/app/admin/policies/page.tsx`
 - Create: `apps/web/src/app/audit/page.tsx`, `apps/web/src/app/webhooks/page.tsx`
 
-- [ ] **Step 1:** Build Request Queue + New Request modal + Detail page with step timeline, approve/reject/cancel actions, and optimistic locking `409` conflict alert — verify typecheck + build — Commit `feat(web): add approval requests queue, creation modal, and stepper detail view`.
-- [ ] **Step 2:** Build Custom Roles permission matrix & Approval Policy rule builder — verify typecheck + build — Commit `feat(web): add custom roles and approval policy management consoles`.
-- [ ] **Step 3:** Build Audit Log table + 1-click SHA-256 Chain Verifier + Webhook Endpoint/Delivery inspector — verify typecheck + build — Commit `feat(web): add audit chain verifier and webhook delivery inspector`.
+- [x] **Step 1:** Build Request Queue + New Request modal + Detail page with step timeline, approve/reject/cancel actions, and optimistic locking `409` conflict alert — verify typecheck + build — Commit `feat(web): add approval requests queue, creation modal, and stepper detail view`.
+- [x] **Step 2:** Build Custom Roles permission matrix & Approval Policy rule builder — verify typecheck + build — Commit `feat(web): add custom roles and approval policy management consoles`.
+- [x] **Step 3:** Build Audit Log table + 1-click SHA-256 Chain Verifier + Webhook Endpoint/Delivery inspector — verify typecheck + build — Commit `feat(web): add audit chain verifier and webhook delivery inspector`.
 
 ---
 
@@ -217,6 +217,6 @@
 - Create: `README.md`
 - Modify: `PROGRESS.md`
 
-- [ ] **Step 1:** Write `README.md` covering architecture highlights, local Docker Compose setup, Neon + Redis Cloud deployment instructions, and test verification commands.
-- [ ] **Step 2:** Run full workspace verification (`pnpm -r typecheck`, `pnpm -r test`, `pnpm --filter @approval-engine/web build`) and confirm zero errors.
-- [ ] **Step 3:** Update `PROGRESS.md` and commit: `docs: add README and finalize milestone progress`.
+- [x] **Step 1:** Write `README.md` covering architecture highlights, local Docker Compose setup, Neon + Redis Cloud deployment instructions, and test verification commands.
+- [x] **Step 2:** Run full workspace verification (`pnpm -r typecheck`, `pnpm -r test`, `pnpm --filter @approval-engine/web build`) and confirm zero errors.
+- [x] **Step 3:** Update `PROGRESS.md` and commit: `docs: add README and finalize milestone progress`.
