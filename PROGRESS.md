@@ -1,52 +1,37 @@
 # Progress
 
 ## Current Project Phase
-Planning & Architecture Approval — `TECH_STACK.md`, `ARCHITECTURE.md`, and `PROGRESS.md` drafted; awaiting user sign-off before creating the implementation plan and scaffolding.
+Implementation Complete (Milestones 1–4) — All packages implemented, verified offline (`typecheck`, `lint`, unit/API tests, Next.js production `build`); live PostgreSQL/Redis integration tests ready to execute once `DATABASE_URL` / Docker services are started.
 
 ## Completed Features & Tasks
-- Locked architecture choices via brainstorming:
-  - `pnpm` monorepo (`apps/web`, `apps/api`, `apps/worker`, `packages/db`, `packages/shared`)
-  - PostgreSQL 16 + Drizzle ORM (SQL-first RLS & permission migrations) + Redis 7 + BullMQ
-  - Multi-org memberships (`users`, `organizations`, `tenant_memberships`), Argon2id + HTTP-only JWT cookie + Bearer support, `app_runtime` non-`BYPASSRLS` role
-  - Typed `resource:action` RBAC catalog + custom tenant roles + snapshotted deterministic JSON approval rules + self-approval prevention
-  - 4-milestone MVP scope (metadata/URL receipts in V1, full dashboard UI)
-- Drafted `TECH_STACK.md`, `ARCHITECTURE.md`, and `PROGRESS.md`
-
-## Phased Milestones (Roadmap)
-
-### Milestone 1 — Foundation, SQL RLS & Isolation Tests
-- Initialize `pnpm` monorepo (`apps/web`, `apps/api`, `apps/worker`, `packages/db`, `packages/shared`) and root `docker-compose.yml` (PostgreSQL 16 + Redis 7)
-- Implement `packages/shared` (permission catalog, base Zod schemas, state types)
-- Implement `packages/db` Drizzle schema + SQL migrations (`app_runtime` role, `ENABLE`/`FORCE ROW LEVEL SECURITY` with fail-closed `NULLIF`, `REVOKE UPDATE/DELETE/TRUNCATE` on `audit_logs`, `claim_pending_outbox_events` `SECURITY DEFINER`)
-- Build multi-org seed script (`Acme Corp` & `Globex Inc` with custom roles, policies, and demo users)
-- Write and pass integration tests proving DB-level cross-tenant isolation & `audit_logs` immutability
-
-### Milestone 2 — Auth, Tenant Context & Dynamic RBAC
-- Build `apps/api` Fastify server with Argon2id auth, JWT cookie + Bearer verification, and tenant switcher
-- Implement `withTenantContext` request hook (`SET LOCAL app.current_tenant_id`) and centralized `requirePermission` guard
-- Implement custom Roles CRUD (`role:manage`), Member Role assignment (`member:manage`), and Approval Policy CRUD (`policy:manage`)
-- Write integration tests for RBAC guard enforcement and suspended/cross-tenant membership rejection
-
-### Milestone 3 — State Machine, Optimistic Locking & Tamper-Evident Audit
-- Implement deterministic policy rule evaluator & `approval_steps` snapshotting on submit
-- Implement `approval_requests` CRUD + `submit`, `approve_step`, `reject_step`, `cancel` transitions with `version` optimistic locking and self-approval block
-- Implement SHA-256 hash-chained `audit_logs` writer (`pg_advisory_xact_lock`) and `GET /api/v1/audit/verify`
-- Write integration tests proving `409 Conflict` under concurrent `Promise.all` approvals and tamper detection on modified audit payloads
-
-### Milestone 4 — Transactional Outbox, BullMQ Webhooks & Next.js Dashboard
-- Write `outbox_events` inside state transition transactions
-- Build `apps/worker` outbox poller + BullMQ `webhook-dispatch` worker with HMAC-SHA256 signing, idempotency keys, exponential retries, and `webhook_deliveries` logging
-- Build `apps/web` (Next.js + Tailwind + shadcn/ui): Login & 1-click Tenant/Persona Switcher, Request Queue & Submission Modal, Approval Stepper & History, Custom Role & Policy Builder, Audit Chain Verifier, and Webhook Endpoint/Delivery Inspector
-- End-to-end verification (unit, integration, build, Playwright UI checks) + README/deployment docs for Neon & Redis Cloud
+- **Milestone 1 — Foundation, SQL RLS & Isolation Tests**
+  - Initialized `pnpm` workspace monorepo (`apps/web`, `apps/api`, `apps/worker`, `packages/db`, `packages/shared`) and `docker-compose.yml`
+  - Built `packages/shared` (15 typed permissions, Zod DTOs, lifecycle state machine, deterministic policy rule evaluator + 11 unit tests)
+  - Built `packages/db` Drizzle schema, `withTenantTx` (`SET LOCAL app.current_tenant_id`), `getUserTenants`, canonical SHA-256 audit hash utilities (+ 5 unit tests)
+  - Authored SQL migrations (`0000_initial_schema.sql`, `0001_rls_and_security.sql`, `0002_user_tenants_fn.sql`), multi-tenant `seed.ts`, and PostgreSQL RLS/immutability integration test suite
+- **Milestone 2 — Auth, Tenant Context & Dynamic RBAC**
+  - Built `apps/api` Fastify server with Argon2id password hashing, `jose` HS256 JWT (HTTP-only cookie + Bearer), `/register`, `/login`, `/switch-tenant`, `/me` (with `activePermissions`), `/logout`
+  - Built centralized `makeTenantExecutor` (`withTenantTx` + active membership + `checkPermissionSet` guards), custom Roles CRUD (`/api/v1/roles`), Members API (`/api/v1/members`), and Approval Policies CRUD (`/api/v1/policies`) with tenant role ownership validation
+- **Milestone 3 — State Machine, Optimistic Locking & Tamper-Evident Audit**
+  - Built `request.service.ts` + `/api/v1/requests` (`create`, `submit` with step snapshotting, `decide` with self-approval & role-match guards + `version` optimistic locking `409`, `cancel`)
+  - Built `audit.service.ts` (`pg_advisory_xact_lock` + SHA-256 chaining) + `/api/v1/audit` + `/api/v1/audit/verify`
+  - Added unit tests for guards/state machine/audit verification + live Postgres `Promise.all` `409 Conflict` concurrency test
+- **Milestone 4 — Transactional Outbox, BullMQ Webhooks & Next.js Dashboard**
+  - Built `/api/v1/webhooks` endpoints + delivery/outbox inspector routes
+  - Built `apps/worker` outbox poller (`claim_pending_outbox_events`) + BullMQ `webhook-dispatch` worker with HMAC-SHA256 signing, `X-Idempotency-Key`, exponential backoff retries, and unit tests
+  - Built `apps/web` Next.js 15 + Tailwind UI: Login/Register + 1-click Demo Persona & Tenant Switcher, Overview, Approval Queue & Stepper Detail, Custom Roles & Members Console, Approval Policy Builder, Audit Chain Verifier, and Outbox/Webhook Inspector
+  - Added [README.md](file:///home/miskat/Development/Projects/multi-tenant-approval-engine/README.md)
 
 ## Modified Files & Architecture Notes
-- [TECH_STACK.md](file:///home/miskat/Development/Projects/multi-tenant-approval-engine/TECH_STACK.md) — Locked monorepo, Drizzle/Postgres/Redis/BullMQ, Fastify, Next.js + shadcn/ui stack
-- [ARCHITECTURE.md](file:///home/miskat/Development/Projects/multi-tenant-approval-engine/ARCHITECTURE.md) — Full DB schema, `app_runtime` + `FORCE RLS` design, RBAC catalog, state machine, SHA-256 audit chain, and transactional outbox design
-- [PROGRESS.md](file:///home/miskat/Development/Projects/multi-tenant-approval-engine/PROGRESS.md) — Updated phase and M1–M4 roadmap
+- [TECH_STACK.md](file:///home/miskat/Development/Projects/multi-tenant-approval-engine/TECH_STACK.md)
+- [ARCHITECTURE.md](file:///home/miskat/Development/Projects/multi-tenant-approval-engine/ARCHITECTURE.md)
+- [README.md](file:///home/miskat/Development/Projects/multi-tenant-approval-engine/README.md)
+- [docs/superpowers/plans/2026-12-10-multi-tenant-approval-engine.md](file:///home/miskat/Development/Projects/multi-tenant-approval-engine/docs/superpowers/plans/2026-12-10-multi-tenant-approval-engine.md)
 
 ## Known Issues / Blockers
-- None
+- `docker`, `psql`, and `redis-server` are not installed in this environment, so live DB integration suites (`packages/db/test/rls-isolation.integration.test.ts` and `apps/api/test/concurrency.integration.test.ts`) were skipped automatically by `describe.skipIf(!hasDatabase)`. Run them against Docker Compose or Neon once `DATABASE_URL` and `DATABASE_MIGRATOR_URL` are configured.
 
 ## Next Immediate Steps
-1. Obtain user approval of `TECH_STACK.md`, `ARCHITECTURE.md`, and `PROGRESS.md`.
-2. Create the step-by-step Milestone 1 implementation plan and begin scaffolding.
+1. Bring up `docker compose up -d` (or configure Neon + Redis Cloud in `.env`), then run `pnpm db:migrate && pnpm db:seed`.
+2. Run `DATABASE_URL=... DATABASE_MIGRATOR_URL=... pnpm test` to execute the live PostgreSQL RLS and concurrent `409 Conflict` integration tests.
+3. Start `pnpm dev:api`, `pnpm dev:worker`, and `pnpm dev:web` to exercise the full UI flow in a browser.
