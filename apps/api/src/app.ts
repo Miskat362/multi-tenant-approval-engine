@@ -13,6 +13,7 @@ import { registerMembersRoutes } from './routes/members';
 import { registerPoliciesRoutes } from './routes/policies';
 import { registerRequestsRoutes } from './routes/requests';
 import { registerRolesRoutes } from './routes/roles';
+import { registerWebhooksRoutes } from './routes/webhooks';
 
 export interface AppDeps {
   jwtSecret?: string;
@@ -124,6 +125,12 @@ export async function buildApp(deps: AppDeps = {}): Promise<FastifyInstance> {
   });
 
   await registerAuditRoutes(app, {
+    jwtSecret,
+    db: deps.db,
+    loadTenantContextFn: deps.loadTenantContextFn,
+  });
+
+  await registerWebhooksRoutes(app, {
     jwtSecret,
     db: deps.db,
     loadTenantContextFn: deps.loadTenantContextFn,
