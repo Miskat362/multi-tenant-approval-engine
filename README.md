@@ -63,6 +63,13 @@ A portfolio-grade enterprise SaaS platform for company expense & procurement app
 - **API & Worker (Render / Fly.io / Railway):** Deploy `apps/api` (`pnpm --filter @approval-engine/api start`) and `apps/worker` (`pnpm --filter @approval-engine/worker start`).
 - **Web (Vercel):** Deploy `apps/web` with `NEXT_PUBLIC_API_URL` pointing to your API URL.
 
+## Documentation
+
+- [Architecture Specification](docs/ARCHITECTURE.md) — DB schema, `app_runtime` + `FORCE ROW LEVEL SECURITY`, state machine transitions, SHA-256 audit chain, and outbox relay
+- [API Reference](docs/API_REFERENCE.md) — `/api/v1/*` endpoints, RBAC permissions, error codes, and webhook HMAC verification
+- [Deployment Guide](docs/DEPLOYMENT.md) — Local Docker Compose setup and Neon + Redis Cloud + Render/Vercel deployment
+- [Tech Stack](TECH_STACK.md) — Monorepo layout, frameworks, and coding conventions
+
 ## Verification Commands
 
 ```bash
