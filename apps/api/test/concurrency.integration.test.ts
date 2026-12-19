@@ -52,15 +52,15 @@ describe.skipIf(!hasDatabase)('Optimistic locking concurrency control (409 Confl
     const [reqUser] = await migrator.db
       .insert(users)
       .values({ email: `req-${randomUUID().slice(0, 8)}@race.dev`, passwordHash: 'x', fullName: 'Req' })
-      .returning();
+      .returning({ id: users.id });
     const [app1] = await migrator.db
       .insert(users)
       .values({ email: `app1-${randomUUID().slice(0, 8)}@race.dev`, passwordHash: 'x', fullName: 'App1' })
-      .returning();
+      .returning({ id: users.id });
     const [app2] = await migrator.db
       .insert(users)
       .values({ email: `app2-${randomUUID().slice(0, 8)}@race.dev`, passwordHash: 'x', fullName: 'App2' })
-      .returning();
+      .returning({ id: users.id });
 
     requesterId = reqUser!.id;
     approver1Id = app1!.id;

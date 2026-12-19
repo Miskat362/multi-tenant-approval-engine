@@ -2,12 +2,14 @@ import {
   bigint,
   boolean,
   char,
+  foreignKey,
   index,
   integer,
   jsonb,
   pgTable,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
@@ -48,7 +50,10 @@ export const roles = pgTable(
     isSystem: boolean('is_system').notNull().default(false),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  (table) => [uniqueIndex('roles_tenant_name_uidx').on(table.tenantId, table.name)],
+  (table) => [
+    unique('roles_tenant_id_id_key').on(table.tenantId, table.id),
+    uniqueIndex('roles_tenant_name_uidx').on(table.tenantId, table.name),
+  ],
 );
 
 export const rolePermissions = pgTable(
@@ -58,9 +63,7 @@ export const rolePermissions = pgTable(
     tenantId: uuid('tenant_id')
       .notNull()
       .references(() => organizations.id, { onDelete: 'cascade' }),
-    roleId: uuid('role_id')
-      .notNull()
-      .references(() => roles.id, { onDelete: 'cascade' }),
+    roleId: uuid('role_id').notNull(),
     permission: text('permission').notNull(),
   },
   (table) => [
@@ -69,6 +72,13 @@ export const rolePermissions = pgTable(
       table.roleId,
       table.permission,
     ),
+    foreignKey({
+      name: 'role_permissions_tenant_role_fk',
+      columns: [table.tenantId, table.roleId],
+      foreignColumns: [roles.tenantId, roles.id],
+    })
+      .onUpdate('no action')
+      .onDelete('cascade'),
   ],
 );
 
@@ -82,15 +92,20 @@ export const tenantMemberships = pgTable(
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
-    roleId: uuid('role_id')
-      .notNull()
-      .references(() => roles.id, { onDelete: 'restrict' }),
+    roleId: uuid('role_id').notNull(),
     department: text('department').notNull(),
     status: text('status').$type<'ACTIVE' | 'SUSPENDED'>().notNull().default('ACTIVE'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     uniqueIndex('tenant_memberships_tenant_user_uidx').on(table.tenantId, table.userId),
+    foreignKey({
+      name: 'tenant_memberships_tenant_role_fk',
+      columns: [table.tenantId, table.roleId],
+      foreignColumns: [roles.tenantId, roles.id],
+    })
+      .onUpdate('no action')
+      .onDelete('restrict'),
   ],
 );
 
@@ -112,6 +127,7 @@ export const approvalPolicies = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
+    unique('approval_policies_tenant_id_id_key').on(table.tenantId, table.id),
     index('approval_policies_lookup_idx').on(
       table.tenantId,
       table.requestType,
@@ -142,14 +158,22 @@ export const approvalRequests = pgTable(
     status: text('status').$type<RequestStatus>().notNull().default('DRAFT'),
     currentStepOrder: integer('current_step_order'),
     version: integer('version').notNull().default(1),
-    policyId: uuid('policy_id').references(() => approvalPolicies.id, { onDelete: 'set null' }),
+    policyId: uuid('policy_id'),
     submittedAt: timestamp('submitted_at', { withTimezone: true }),
     resolvedAt: timestamp('resolved_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
+    unique('approval_requests_tenant_id_id_key').on(table.tenantId, table.id),
     index('approval_requests_tenant_status_idx').on(table.tenantId, table.status, table.createdAt),
+    foreignKey({
+      name: 'approval_requests_tenant_policy_fk',
+      columns: [table.tenantId, table.policyId],
+      foreignColumns: [approvalPolicies.tenantId, approvalPolicies.id],
+    })
+      .onUpdate('no action')
+      .onDelete('set null'),
   ],
 );
 
@@ -160,13 +184,9 @@ export const approvalSteps = pgTable(
     tenantId: uuid('tenant_id')
       .notNull()
       .references(() => organizations.id, { onDelete: 'cascade' }),
-    requestId: uuid('request_id')
-      .notNull()
-      .references(() => approvalRequests.id, { onDelete: 'cascade' }),
+    requestId: uuid('request_id').notNull(),
     stepOrder: integer('step_order').notNull(),
-    requiredRoleId: uuid('required_role_id')
-      .notNull()
-      .references(() => roles.id, { onDelete: 'restrict' }),
+    requiredRoleId: uuid('required_role_id').notNull(),
     requiredRoleName: text('required_role_name').notNull(),
     status: text('status').$type<StepStatus>().notNull().default('PENDING'),
     actedById: uuid('acted_by_id').references(() => users.id, { onDelete: 'set null' }),
@@ -179,6 +199,20 @@ export const approvalSteps = pgTable(
       table.requestId,
       table.stepOrder,
     ),
+    foreignKey({
+      name: 'approval_steps_tenant_request_fk',
+      columns: [table.tenantId, table.requestId],
+      foreignColumns: [approvalRequests.tenantId, approvalRequests.id],
+    })
+      .onUpdate('no action')
+      .onDelete('cascade'),
+    foreignKey({
+      name: 'approval_steps_tenant_required_role_fk',
+      columns: [table.tenantId, table.requiredRoleId],
+      foreignColumns: [roles.tenantId, roles.id],
+    })
+      .onUpdate('no action')
+      .onDelete('restrict'),
   ],
 );
 
@@ -229,38 +263,58 @@ export const outboxEvents = pgTable(
     processedAt: timestamp('processed_at', { withTimezone: true }),
   },
   (table) => [
+    unique('outbox_events_tenant_id_id_key').on(table.tenantId, table.id),
     uniqueIndex('outbox_events_tenant_idem_uidx').on(table.tenantId, table.idempotencyKey),
     index('outbox_events_relay_idx').on(table.status, table.nextAttemptAt),
   ],
 );
 
-export const webhookEndpoints = pgTable('webhook_endpoints', {
-  id: uuid('id').defaultRandom().primaryKey(),
-  tenantId: uuid('tenant_id')
-    .notNull()
-    .references(() => organizations.id, { onDelete: 'cascade' }),
-  url: text('url').notNull(),
-  secret: text('secret').notNull(),
-  subscribedEvents: text('subscribed_events').array().notNull(),
-  isActive: boolean('is_active').notNull().default(true),
-  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-});
+export const webhookEndpoints = pgTable(
+  'webhook_endpoints',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    url: text('url').notNull(),
+    secret: text('secret').notNull(),
+    subscribedEvents: text('subscribed_events').array().notNull(),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [unique('webhook_endpoints_tenant_id_id_key').on(table.tenantId, table.id)],
+);
 
-export const webhookDeliveries = pgTable('webhook_deliveries', {
-  id: uuid('id').defaultRandom().primaryKey(),
-  tenantId: uuid('tenant_id')
-    .notNull()
-    .references(() => organizations.id, { onDelete: 'cascade' }),
-  outboxEventId: uuid('outbox_event_id')
-    .notNull()
-    .references(() => outboxEvents.id, { onDelete: 'cascade' }),
-  endpointId: uuid('endpoint_id')
-    .notNull()
-    .references(() => webhookEndpoints.id, { onDelete: 'cascade' }),
-  idempotencyKey: text('idempotency_key').notNull(),
-  attempt: integer('attempt').notNull(),
-  httpStatus: integer('http_status'),
-  responseBody: text('response_body'),
-  errorMessage: text('error_message'),
-  deliveredAt: timestamp('delivered_at', { withTimezone: true }).defaultNow().notNull(),
-});
+export const webhookDeliveries = pgTable(
+  'webhook_deliveries',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    outboxEventId: uuid('outbox_event_id').notNull(),
+    endpointId: uuid('endpoint_id').notNull(),
+    idempotencyKey: text('idempotency_key').notNull(),
+    attempt: integer('attempt').notNull(),
+    httpStatus: integer('http_status'),
+    responseBody: text('response_body'),
+    errorMessage: text('error_message'),
+    deliveredAt: timestamp('delivered_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      name: 'webhook_deliveries_tenant_outbox_fk',
+      columns: [table.tenantId, table.outboxEventId],
+      foreignColumns: [outboxEvents.tenantId, outboxEvents.id],
+    })
+      .onUpdate('no action')
+      .onDelete('cascade'),
+    foreignKey({
+      name: 'webhook_deliveries_tenant_endpoint_fk',
+      columns: [table.tenantId, table.endpointId],
+      foreignColumns: [webhookEndpoints.tenantId, webhookEndpoints.id],
+    })
+      .onUpdate('no action')
+      .onDelete('cascade'),
+  ],
+);

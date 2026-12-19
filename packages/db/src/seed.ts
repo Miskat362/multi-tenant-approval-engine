@@ -89,7 +89,11 @@ const DEFAULT_ROLES: ReadonlyArray<RoleTemplate> = [
 
 async function upsertUser(email: string, fullName: string, passwordHash: string): Promise<string> {
   const db = getMigratorDb();
-  const existing = await db.select().from(users).where(eq(users.email, email)).limit(1);
+  const existing = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.email, email))
+    .limit(1);
   if (existing[0]) {
     return existing[0].id;
   }

@@ -7,6 +7,7 @@ import {
   organizations,
   rolePermissions,
   roles,
+  sql,
   tenantMemberships,
   users,
   withTenantTx,
@@ -141,17 +142,20 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
   app.post('/api/v1/auth/login', async (request, reply) => {
     const body = LoginSchema.parse(request.body);
     const db = resolveDb();
+    const email = body.email.toLowerCase();
 
-    const [user] = await db
-      .select()
-      .from(users)
-      .where(eq(users.email, body.email.toLowerCase()))
-      .limit(1);
+    const credentials = await db.execute<{
+      id: string;
+      password_hash: string;
+      full_name: string;
+    }>(sql`SELECT id, password_hash, full_name FROM get_user_credentials_by_email(${email}::text)`);
+    const row = credentials.rows[0];
 
-    if (!user || !(await verifyPassword(user.passwordHash, body.password))) {
+    if (!row || !(await verifyPassword(row.password_hash, body.password))) {
       throw new AppError(401, 'ERR_INVALID_CREDENTIALS', 'Invalid email or password');
     }
 
+    const user = { id: row.id, email, fullName: row.full_name };
     const memberships = await listTenants(user.id);
     const activeMemberships = memberships.filter((m) => m.status === 'ACTIVE');
     if (activeMemberships.length === 0) {
@@ -173,7 +177,7 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
     setAuthCookie(reply, token, deps.isProduction);
 
     return reply.send({
-      user: { id: user.id, email: user.email, fullName: user.fullName },
+      user,
       activeTenantId: selected.tenantId,
       memberships,
       token,
