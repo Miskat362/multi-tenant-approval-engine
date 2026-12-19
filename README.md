@@ -1,5 +1,7 @@
 # AegisFlow — Multi-Tenant B2B Workflow & Approval Engine
 
+[![CI](https://github.com/Miskat362/multi-tenant-approval-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/Miskat362/multi-tenant-approval-engine/actions/workflows/ci.yml)
+
 A portfolio-grade enterprise SaaS platform for company expense & procurement approvals demonstrating strict PostgreSQL Row-Level Security (`FORCE ROW LEVEL SECURITY`), dynamic custom RBAC, optimistic-locked sequential approval chains, SHA-256 hash-chained audit logs, and a transactional outbox with BullMQ HMAC webhook delivery.
 
 ## Engineering Pillars

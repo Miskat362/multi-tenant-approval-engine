@@ -22,6 +22,13 @@
       "when": 1796906487150,
       "tag": "0002_user_tenants_fn",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796950000000,
+      "tag": "0003_roles_and_passwords",
+      "breakpoints": true
     }
   ]
 }

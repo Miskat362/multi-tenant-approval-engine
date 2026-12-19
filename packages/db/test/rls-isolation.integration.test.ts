@@ -9,6 +9,12 @@ const runtimeUrl = process.env.DATABASE_URL;
 const migratorUrl = process.env.DATABASE_MIGRATOR_URL ?? runtimeUrl;
 const hasDatabase = Boolean(runtimeUrl && migratorUrl);
 
+if (process.env.CI && !hasDatabase) {
+  throw new Error(
+    'CI requires DATABASE_URL and DATABASE_MIGRATOR_URL so the RLS isolation suite actually runs',
+  );
+}
+
 describe.skipIf(!hasDatabase)('PostgreSQL FORCE RLS & audit_logs immutability', () => {
   let migrator: DbClientHandle;
   let runtime: DbClientHandle;
@@ -54,6 +60,25 @@ describe.skipIf(!hasDatabase)('PostgreSQL FORCE RLS & audit_logs immutability', 
     if (runtime) {
       await runtime.close();
     }
+  });
+
+  it('provisions app_migrator and app_runtime as non-privileged login roles', async () => {
+    const result = await migrator.db.execute<{
+      rolname: string;
+      rolsuper: boolean;
+      rolbypassrls: boolean;
+      rolcanlogin: boolean;
+    }>(sql`
+      SELECT rolname, rolsuper, rolbypassrls, rolcanlogin
+      FROM pg_roles
+      WHERE rolname IN ('app_migrator', 'app_runtime')
+      ORDER BY rolname
+    `);
+
+    expect(result.rows).toEqual([
+      { rolname: 'app_migrator', rolsuper: false, rolbypassrls: false, rolcanlogin: true },
+      { rolname: 'app_runtime', rolsuper: false, rolbypassrls: false, rolcanlogin: true },
+    ]);
   });
 
   it('fails closed when app.current_tenant_id is unset', async () => {

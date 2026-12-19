@@ -22,6 +22,12 @@ const migratorUrl = process.env.DATABASE_MIGRATOR_URL ?? runtimeUrl;
 const hasDatabase = Boolean(runtimeUrl && migratorUrl);
 const SECRET = 'integration-test-jwt-secret-min-32-chars';
 
+if (process.env.CI && !hasDatabase) {
+  throw new Error(
+    'CI requires DATABASE_URL and DATABASE_MIGRATOR_URL so the concurrency suite actually runs',
+  );
+}
+
 describe.skipIf(!hasDatabase)('Optimistic locking concurrency control (409 Conflict)', () => {
   let migrator: DbClientHandle;
   let runtime: DbClientHandle;

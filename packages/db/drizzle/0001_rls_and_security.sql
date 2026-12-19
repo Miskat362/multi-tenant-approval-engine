@@ -1,8 +1,9 @@
--- 1. Create non-superuser, non-BYPASSRLS runtime role (idempotent)
+-- 1. Create non-superuser, non-BYPASSRLS runtime role without a hardcoded password.
+--    0003_roles_and_passwords.sql sets its password from APP_RUNTIME_PASSWORD.
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_runtime') THEN
-    CREATE ROLE app_runtime LOGIN PASSWORD 'app_runtime_dev_password'
+    CREATE ROLE app_runtime LOGIN
       NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
   END IF;
 END
