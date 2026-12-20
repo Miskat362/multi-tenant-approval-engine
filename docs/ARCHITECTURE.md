@@ -105,6 +105,8 @@ Two narrow `SECURITY DEFINER` functions owned by `app_migrator` (with `SET searc
 - **`audit_logs`**: `id (uuid PK)`, `tenant_id (uuid)`, `seq (bigint NOT NULL)`, `actor_id (uuid NULL FK -> users)`, `actor_ip (text NULL)`, `action (text)`, `entity_type (text)`, `entity_id (uuid)`, `before_json (jsonb NULL)`, `after_json (jsonb NULL)`, `prev_hash (char(64) NOT NULL)`, `current_hash (char(64) NOT NULL)`, `created_at (timestamptz NOT NULL)`
   - Unique: `(tenant_id, seq)`
   - Permissions on `app_runtime`: `SELECT, INSERT` only (`REVOKE UPDATE, DELETE, TRUNCATE`)
+- **`audit_checkpoints`**: `id (uuid PK)`, `tenant_id (uuid NOT NULL FK -> organizations)`, `seq (bigint NOT NULL)`, `head_hash (char(64) NOT NULL)`, `hmac (char(64) NOT NULL)`, `created_at (timestamptz NOT NULL)`
+  - Unique: `(tenant_id, seq)`, FORCE RLS tenant isolation, `app_runtime` `SELECT, INSERT` only
 
 ### Transactional Outbox & Webhooks (Tenant-Scoped)
 - **`outbox_events`**: `id (uuid PK)`, `tenant_id (uuid)`, `aggregate_type (text)`, `aggregate_id (uuid)`, `event_type (text)`, `payload_json (jsonb)`, `idempotency_key (text)`, `status (text: 'PENDING' | 'ENQUEUED' | 'DISPATCHED' | 'FAILED')`, `attempts (int DEFAULT 0)`, `next_attempt_at (timestamptz)`, `last_error (text NULL)`, `created_at (timestamptz)`, `processed_at (timestamptz NULL)`
@@ -189,10 +191,11 @@ Every state change, role/permission change, policy edit, or webhook config mutat
 1. Acquire a per-tenant transaction advisory lock to serialize chain appends without blocking other tenants:
    `SELECT pg_advisory_xact_lock(hashtext('audit:' || $tenantId::text));`
 2. Query the latest row for the tenant (`ORDER BY seq DESC LIMIT 1`). If none exists, `seq = 1` and `prev_hash = '0'.repeat(64)`.
-3. Compute canonical SHA-256 hash over:
-   `prev_hash | tenant_id | seq | actor_id | action | entity_type | entity_id | canonicalJson(before_json) | canonicalJson(after_json) | created_at.toISOString()`
+3. Generate `created_at` in JavaScript and insert it explicitly. Compute SHA-256 over:
+   `canonicalJson([prev_hash, tenant_id, String(seq), actor_id ?? null, actor_ip ?? null, action, entity_type, entity_id, before_json ?? null, after_json ?? null, created_at.toISOString()])`
 4. Insert row into `audit_logs`.
-5. `GET /api/v1/audit/verify` streams all tenant audit rows ordered by `seq ASC`, recomputes every `current_hash`, verifies `row[i].prev_hash === row[i-1].current_hash`, and reports `{ valid: true, totalRecords }` or `{ valid: false, brokenAtSeq, reason }`.
+5. The worker periodically snapshots the chain head into `audit_checkpoints` (every `AUDIT_CHECKPOINT_INTERVAL_MS`, default `60000`) with `hmac = HMAC-SHA256(AUDIT_CHECKPOINT_KEY, canonicalJson([tenant_id, String(seq), head_hash]))`. The HMAC key is required at API and worker startup (min 32 bytes).
+6. `GET /api/v1/audit/verify` streams all tenant audit rows ordered by `seq ASC`, recomputes every `current_hash`, verifies `row[i].prev_hash === row[i-1].current_hash`, validates checkpoints (HMAC via `timingSafeEqual`, recomputed head at `checkpoint.seq`, tail truncation), and reports `{ valid: true, totalRecords, lastCheckpointSeq }` or `{ valid: false, brokenAtSeq?, reason }` with reasons `CHAIN_BROKEN`, `CHECKPOINT_HMAC_INVALID`, `CHECKPOINT_MISMATCH`, or `TAIL_TRUNCATED`.
 
 ---
 
