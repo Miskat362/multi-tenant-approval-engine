@@ -1,6 +1,6 @@
 import { Queue, Worker } from 'bullmq';
 import IORedis from 'ioredis';
-import { closeAllDbPools } from '@approval-engine/db';
+import { closeAllDbPools, runAuditCheckpointJob } from '@approval-engine/db';
 import { loadWorkerEnv } from './env';
 import { pollAndEnqueueOutbox } from './outbox-poller';
 import {
@@ -43,8 +43,20 @@ async function start(): Promise<void> {
       });
   }, env.pollIntervalMs);
 
+  let checkpointing = false;
+  const checkpointTimer = setInterval(() => {
+    if (checkpointing) return;
+    checkpointing = true;
+    runAuditCheckpointJob({ checkpointKey: env.auditCheckpointKey })
+      .catch((err) => console.error('Audit checkpoint job error:', err))
+      .finally(() => {
+        checkpointing = false;
+      });
+  }, env.auditCheckpointIntervalMs);
+
   const shutdown = async (): Promise<void> => {
     clearInterval(timer);
+    clearInterval(checkpointTimer);
     await worker.close();
     await queue.close();
     await connection.quit();
@@ -55,7 +67,9 @@ async function start(): Promise<void> {
   process.on('SIGINT', () => void shutdown());
   process.on('SIGTERM', () => void shutdown());
 
-  console.log(`Worker started: polling outbox every ${env.pollIntervalMs}ms`);
+  console.log(
+    `Worker started: polling outbox every ${env.pollIntervalMs}ms, checkpoints every ${env.auditCheckpointIntervalMs}ms`,
+  );
 }
 
 start().catch((err) => {
