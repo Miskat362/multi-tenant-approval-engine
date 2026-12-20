@@ -1,17 +1,28 @@
 import type { FastifyInstance } from 'fastify';
 import {
   asc,
+  auditCheckpoints,
   auditLogs,
   desc,
   eq,
   users,
   verifyAuditChain,
+  verifyAuditIntegrity,
+  type AuditCheckpointRecord,
+  type AuditIntegrityResult,
   type AuditVerificationResult,
   type AuditableRecord,
+  type DbInstance,
 } from '@approval-engine/db';
 import { makeAuthenticateHook } from '../plugins/auth';
-import { makeTenantExecutor } from '../plugins/rbac';
-import type { RbacRoutesDeps } from './roles';
+import { makeTenantExecutor, type LoadTenantContextFn } from '../plugins/rbac';
+
+export interface AuditRoutesDeps {
+  jwtSecret: string;
+  auditCheckpointKey: string;
+  db?: DbInstance;
+  loadTenantContextFn?: LoadTenantContextFn;
+}
 
 export function verifyTenantAuditRecords(
   records: ReadonlyArray<AuditableRecord>,
@@ -19,9 +30,17 @@ export function verifyTenantAuditRecords(
   return verifyAuditChain(records);
 }
 
+export function verifyTenantAuditIntegrity(
+  records: ReadonlyArray<AuditableRecord>,
+  checkpoints: ReadonlyArray<AuditCheckpointRecord>,
+  checkpointKey: string,
+): AuditIntegrityResult {
+  return verifyAuditIntegrity(records, checkpoints, checkpointKey);
+}
+
 export async function registerAuditRoutes(
   app: FastifyInstance,
-  deps: RbacRoutesDeps,
+  deps: AuditRoutesDeps,
 ): Promise<void> {
   const authenticate = makeAuthenticateHook(deps.jwtSecret);
   const withAuthorizedTenantTx = makeTenantExecutor({
@@ -69,6 +88,7 @@ export async function registerAuditRoutes(
           tenantId: auditLogs.tenantId,
           seq: auditLogs.seq,
           actorId: auditLogs.actorId,
+          actorIp: auditLogs.actorIp,
           action: auditLogs.action,
           entityType: auditLogs.entityType,
           entityId: auditLogs.entityId,
@@ -81,7 +101,17 @@ export async function registerAuditRoutes(
         .from(auditLogs)
         .orderBy(asc(auditLogs.seq));
 
-      return verifyTenantAuditRecords(rows);
+      const checkpoints = await tx
+        .select({
+          tenantId: auditCheckpoints.tenantId,
+          seq: auditCheckpoints.seq,
+          headHash: auditCheckpoints.headHash,
+          hmac: auditCheckpoints.hmac,
+        })
+        .from(auditCheckpoints)
+        .orderBy(asc(auditCheckpoints.seq));
+
+      return verifyTenantAuditIntegrity(rows, checkpoints, deps.auditCheckpointKey);
     });
   });
 }

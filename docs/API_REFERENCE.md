@@ -69,7 +69,7 @@ All endpoints return JSON. Tenant-scoped routes require authentication via HTTP-
 ## Tamper-Evident Audit Trail
 
 - `GET /api/v1/audit?limit=50&offset=0` *(requires `audit:read`)* — Streams tenant audit entries ordered by `seq DESC`.
-- `GET /api/v1/audit/verify` *(requires `audit:read`)* — Recomputes SHA-256 hashes from genesis `'0'.repeat(64)` and returns `{ valid: true, totalRecords }` or `{ valid: false, totalRecords, brokenAtSeq, reason }`.
+- `GET /api/v1/audit/verify` *(requires `audit:read`)* — Recomputes SHA-256 hashes from genesis `'0'.repeat(64)`, validates HMAC-signed checkpoints, and returns `{ valid: true, totalRecords, lastCheckpointSeq }` or `{ valid: false, brokenAtSeq?, reason }` (`CHAIN_BROKEN`, `CHECKPOINT_HMAC_INVALID`, `CHECKPOINT_MISMATCH`, `TAIL_TRUNCATED`).
 
 ---
 

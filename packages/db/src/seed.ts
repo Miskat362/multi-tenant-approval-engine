@@ -2,12 +2,13 @@ import { fileURLToPath } from 'node:url';
 import argon2 from 'argon2';
 import { eq } from 'drizzle-orm';
 import { PERMISSIONS, type Permission } from '@approval-engine/shared';
-import { GENESIS_AUDIT_HASH, computeAuditHash } from './audit-hash';
+import { GENESIS_AUDIT_HASH, computeAuditHash, computeCheckpointHmac } from './audit-hash';
 import { closeAllDbPools, getMigratorDb } from './client';
 import {
   approvalPolicies,
   approvalRequests,
   approvalSteps,
+  auditCheckpoints,
   auditLogs,
   organizations,
   rolePermissions,
@@ -266,13 +267,14 @@ async function seedTenant(
 
   const auditAfter = {
     status: 'PENDING_APPROVAL',
-    amountCents: 240_000,
+    amountCents: '240000',
     policyId: highPolicy!.id,
   };
   const currentHash = computeAuditHash({
     tenantId,
     seq: 1,
     actorId: requesterId,
+    actorIp: '127.0.0.1',
     action: 'request.submitted',
     entityType: 'approval_request',
     entityId: req!.id,
@@ -296,6 +298,24 @@ async function seedTenant(
     currentHash,
     createdAt: now,
   });
+
+  const checkpointKey = process.env.AUDIT_CHECKPOINT_KEY;
+  if (checkpointKey) {
+    await db
+      .insert(auditCheckpoints)
+      .values({
+        tenantId,
+        seq: 1,
+        headHash: currentHash,
+        hmac: computeCheckpointHmac(checkpointKey, {
+          tenantId,
+          seq: 1,
+          headHash: currentHash,
+        }),
+        createdAt: now,
+      })
+      .onConflictDoNothing({ target: [auditCheckpoints.tenantId, auditCheckpoints.seq] });
+  }
 
   return tenantId;
 }

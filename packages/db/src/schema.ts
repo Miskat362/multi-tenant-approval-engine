@@ -239,6 +239,22 @@ export const auditLogs = pgTable(
   (table) => [uniqueIndex('audit_logs_tenant_seq_uidx').on(table.tenantId, table.seq)],
 );
 
+// Tamper-Evident Audit Checkpoints (FORCE ROW LEVEL SECURITY + append-only)
+export const auditCheckpoints = pgTable(
+  'audit_checkpoints',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    seq: bigint('seq', { mode: 'number' }).notNull(),
+    headHash: char('head_hash', { length: 64 }).notNull(),
+    hmac: char('hmac', { length: 64 }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [uniqueIndex('audit_checkpoints_tenant_seq_uidx').on(table.tenantId, table.seq)],
+);
+
 // Transactional Outbox & Webhooks (FORCE ROW LEVEL SECURITY)
 export const outboxEvents = pgTable(
   'outbox_events',

@@ -50,11 +50,11 @@ Deploy two Node.js services from this monorepo:
 - **API Service (`apps/api`):**
   - Build: `pnpm install --frozen-lockfile`
   - Start: `pnpm --filter @approval-engine/api start`
-  - Env: `NODE_ENV=production`, `API_PORT=4000`, `DATABASE_URL`, `JWT_SECRET` (32+ random chars), `CORS_ORIGIN=https://<your-web-domain>`
+  - Env: `NODE_ENV=production`, `API_PORT=4000`, `DATABASE_URL`, `JWT_SECRET` (32+ random chars), `AUDIT_CHECKPOINT_KEY` (32+ random bytes), `CORS_ORIGIN=https://<your-web-domain>`
 - **Worker Service (`apps/worker`):**
   - Build: `pnpm install --frozen-lockfile`
   - Start: `pnpm --filter @approval-engine/worker start`
-  - Env: `NODE_ENV=production`, `DATABASE_URL`, `REDIS_URL`
+  - Env: `NODE_ENV=production`, `DATABASE_URL`, `REDIS_URL`, `AUDIT_CHECKPOINT_KEY` (32+ random bytes), optional `AUDIT_CHECKPOINT_INTERVAL_MS` (default `60000`)
 
 ### Frontend (`apps/web` on Vercel)
 1. Import repository with Root Directory `apps/web` (or monorepo root with Vercel workspace build).
