@@ -5,6 +5,7 @@ import { signAccessToken } from '../src/lib/auth';
 import { verifyTenantAuditRecords } from '../src/routes/audit';
 
 const SECRET = 'test-jwt-secret-must-be-at-least-32-chars';
+const CHECKPOINT_KEY = 'test-audit-checkpoint-key-at-least-32-bytes';
 const USER_ID = '11111111-1111-4111-8111-111111111111';
 const TENANT_ID = '22222222-2222-4222-8222-222222222222';
 const ROLE_ID = '33333333-3333-4333-8333-333333333333';
@@ -14,6 +15,7 @@ describe('audit routes RBAC & chain verification', () => {
     const app = await buildApp({
       skipDbStartupCheck: true,
       jwtSecret: SECRET,
+      auditCheckpointKey: CHECKPOINT_KEY,
       loadTenantContextFn: async () => ({
         userId: USER_ID,
         tenantId: TENANT_ID,
@@ -50,6 +52,7 @@ describe('audit routes RBAC & chain verification', () => {
       tenantId: TENANT_ID,
       seq: 1,
       actorId: USER_ID,
+      actorIp: '203.0.113.10',
       action: 'request.created',
       entityType: 'approval_request',
       entityId,
@@ -71,6 +74,7 @@ describe('audit routes RBAC & chain verification', () => {
     expect(tampered.valid).toBe(false);
     if (!tampered.valid) {
       expect(tampered.brokenAtSeq).toBe(1);
+      expect(tampered.reason).toBe('CHAIN_BROKEN');
     }
   });
 });
