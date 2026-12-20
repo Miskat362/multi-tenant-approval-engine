@@ -186,6 +186,71 @@ describe.skipIf(!hasDatabase)('Audit checkpoints RLS, privileges & job idempoten
     expect(rows.map((row) => row.seq)).toEqual([1, 2]);
   });
 
+  it('skips tampered or unlinked heads without affecting other tenants', async () => {
+    const tamperedHeadTenant = await createTenant('Checkpoint Tampered Head');
+    const tamperedLinkTenant = await createTenant('Checkpoint Tampered Link');
+    const healthyTenant = await createTenant('Checkpoint Healthy');
+
+    await insertAuditRows(tamperedHeadTenant, 1);
+    await insertAuditRows(tamperedLinkTenant, 2);
+    await insertAuditRows(healthyTenant, 1);
+
+    const tamperedHeadRows = await migrator.db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.tenantId, tamperedHeadTenant))
+      .orderBy(asc(auditLogs.seq));
+    const headUpdate = await withTenantTx(
+      tamperedHeadTenant,
+      async (tx) =>
+        tx
+          .update(auditLogs)
+          .set({ afterJson: { tampered: true } })
+          .where(eq(auditLogs.id, tamperedHeadRows[0]!.id))
+          .returning({ id: auditLogs.id }),
+      migrator.db,
+    );
+    expect(headUpdate).toHaveLength(1);
+
+    const tamperedLinkRows = await migrator.db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.tenantId, tamperedLinkTenant))
+      .orderBy(asc(auditLogs.seq));
+    const linkUpdate = await withTenantTx(
+      tamperedLinkTenant,
+      async (tx) =>
+        tx
+          .update(auditLogs)
+          .set({ currentHash: 'f'.repeat(64) })
+          .where(eq(auditLogs.id, tamperedLinkRows[0]!.id))
+          .returning({ id: auditLogs.id }),
+      migrator.db,
+    );
+    expect(linkUpdate).toHaveLength(1);
+
+    await runAuditCheckpointJob({ checkpointKey: CHECKPOINT_KEY, db: runtime.db });
+
+    const tamperedHeadCheckpoints = await migrator.db
+      .select()
+      .from(auditCheckpoints)
+      .where(eq(auditCheckpoints.tenantId, tamperedHeadTenant));
+    expect(tamperedHeadCheckpoints).toEqual([]);
+
+    const tamperedLinkCheckpoints = await migrator.db
+      .select()
+      .from(auditCheckpoints)
+      .where(eq(auditCheckpoints.tenantId, tamperedLinkTenant));
+    expect(tamperedLinkCheckpoints).toEqual([]);
+
+    const healthyCheckpoints = await migrator.db
+      .select()
+      .from(auditCheckpoints)
+      .where(eq(auditCheckpoints.tenantId, healthyTenant));
+    expect(healthyCheckpoints).toHaveLength(1);
+    expect(healthyCheckpoints[0]!.seq).toBe(1);
+  });
+
   it('prevents app_runtime from updating or deleting audit_checkpoints', async () => {
     const tenantId = await createTenant('Checkpoint AppendOnly');
     const headHash = 'a'.repeat(64);

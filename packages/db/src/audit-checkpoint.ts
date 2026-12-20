@@ -1,5 +1,5 @@
-import { desc } from 'drizzle-orm';
-import { computeCheckpointHmac } from './audit-hash';
+import { and, desc, eq } from 'drizzle-orm';
+import { computeAuditHash, computeCheckpointHmac } from './audit-hash';
 import { getRuntimeDb, withTenantTx, type DbInstance } from './client';
 import { auditCheckpoints, auditLogs, organizations } from './schema';
 
@@ -22,7 +22,20 @@ export async function createAuditCheckpointForTenant(
     tenantId,
     async (tx) => {
       const [head] = await tx
-        .select({ seq: auditLogs.seq, currentHash: auditLogs.currentHash })
+        .select({
+          tenantId: auditLogs.tenantId,
+          seq: auditLogs.seq,
+          actorId: auditLogs.actorId,
+          actorIp: auditLogs.actorIp,
+          action: auditLogs.action,
+          entityType: auditLogs.entityType,
+          entityId: auditLogs.entityId,
+          beforeJson: auditLogs.beforeJson,
+          afterJson: auditLogs.afterJson,
+          prevHash: auditLogs.prevHash,
+          currentHash: auditLogs.currentHash,
+          createdAt: auditLogs.createdAt,
+        })
         .from(auditLogs)
         .orderBy(desc(auditLogs.seq))
         .limit(1);
@@ -39,6 +52,28 @@ export async function createAuditCheckpointForTenant(
 
       if (latest && head.seq <= latest.seq) {
         return false;
+      }
+
+      if (computeAuditHash(head) !== head.currentHash) {
+        console.error(
+          `Audit checkpoint skipped (tenant_id=${tenantId}, seq=${head.seq}): head row current_hash does not match recomputed hash`,
+        );
+        return false;
+      }
+
+      if (head.seq > 1) {
+        const [previous] = await tx
+          .select({ currentHash: auditLogs.currentHash })
+          .from(auditLogs)
+          .where(and(eq(auditLogs.tenantId, tenantId), eq(auditLogs.seq, head.seq - 1)))
+          .limit(1);
+
+        if (!previous || head.prevHash !== previous.currentHash) {
+          console.error(
+            `Audit checkpoint skipped (tenant_id=${tenantId}, seq=${head.seq}): head prev_hash does not match previous row`,
+          );
+          return false;
+        }
       }
 
       const hmac = computeCheckpointHmac(checkpointKey, {
