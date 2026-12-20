@@ -17,6 +17,7 @@ import { registerWebhooksRoutes } from './routes/webhooks';
 
 export interface AppDeps {
   jwtSecret?: string;
+  auditCheckpointKey?: string;
   corsOrigin?: string;
   isProduction?: boolean;
   db?: DbInstance;
@@ -28,6 +29,7 @@ export interface AppDeps {
 export async function buildApp(deps: AppDeps = {}): Promise<FastifyInstance> {
   const env = loadEnv();
   const jwtSecret = deps.jwtSecret ?? env.jwtSecret;
+  const auditCheckpointKey = deps.auditCheckpointKey ?? env.auditCheckpointKey;
   const corsOrigin = deps.corsOrigin ?? env.corsOrigin;
   const isProduction = deps.isProduction ?? env.isProduction;
 
@@ -126,6 +128,7 @@ export async function buildApp(deps: AppDeps = {}): Promise<FastifyInstance> {
 
   await registerAuditRoutes(app, {
     jwtSecret,
+    auditCheckpointKey,
     db: deps.db,
     loadTenantContextFn: deps.loadTenantContextFn,
   });

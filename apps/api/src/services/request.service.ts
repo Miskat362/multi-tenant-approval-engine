@@ -205,7 +205,7 @@ export async function createDraftRequest(
     afterJson: {
       requestType: created!.requestType,
       title: created!.title,
-      amountCents: created!.amountCents,
+      amountCents: String(created!.amountCents),
       department: created!.department,
       status: created!.status,
     },

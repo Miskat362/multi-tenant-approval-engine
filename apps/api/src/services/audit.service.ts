@@ -36,6 +36,7 @@ export async function appendAuditLog(tx: DbTransaction, input: AppendAuditInput)
     tenantId: input.tenantId,
     seq,
     actorId: input.actorId,
+    actorIp: input.actorIp,
     action: input.action,
     entityType: input.entityType,
     entityId: input.entityId,
