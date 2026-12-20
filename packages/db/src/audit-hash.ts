@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 
 export const GENESIS_AUDIT_HASH = '0'.repeat(64);
 
@@ -6,6 +6,7 @@ export interface AuditHashInput {
   tenantId: string;
   seq: number;
   actorId: string | null;
+  actorIp: string | null;
   action: string;
   entityType: string;
   entityId: string;
@@ -19,11 +20,53 @@ export interface AuditableRecord extends AuditHashInput {
   currentHash: string;
 }
 
+export interface AuditCheckpointRecord {
+  tenantId: string;
+  seq: number;
+  headHash: string;
+  hmac: string;
+}
+
+export type AuditChainFailureReason = 'CHAIN_BROKEN';
+
+export type AuditIntegrityFailureReason =
+  | AuditChainFailureReason
+  | 'CHECKPOINT_HMAC_INVALID'
+  | 'CHECKPOINT_MISMATCH'
+  | 'TAIL_TRUNCATED';
+
 export type AuditVerificationResult =
   | { valid: true; totalRecords: number }
-  | { valid: false; totalRecords: number; brokenAtSeq: number; reason: string };
+  | {
+      valid: false;
+      totalRecords: number;
+      brokenAtSeq: number;
+      reason: AuditChainFailureReason;
+    };
+
+export type AuditIntegrityResult =
+  | { valid: true; totalRecords: number; lastCheckpointSeq: number }
+  | {
+      valid: false;
+      totalRecords: number;
+      brokenAtSeq?: number;
+      reason: AuditIntegrityFailureReason;
+    };
+
+export interface CheckpointHmacInput {
+  tenantId: string;
+  seq: number;
+  headHash: string;
+}
+
+export interface CheckpointHmacVerificationInput extends CheckpointHmacInput {
+  hmac: string;
+}
 
 function normalizeCanonical(value: unknown): unknown {
+  if (typeof value === 'bigint') {
+    return value.toString();
+  }
   if (value === null || typeof value !== 'object') {
     return value;
   }
@@ -35,7 +78,7 @@ function normalizeCanonical(value: unknown): unknown {
   }
   const sorted: Record<string, unknown> = {};
   const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
-    a.localeCompare(b),
+    a < b ? -1 : a > b ? 1 : 0,
   );
   for (const [k, v] of entries) {
     if (v !== undefined) {
@@ -53,18 +96,19 @@ export function canonicalJson(value: unknown): string {
 }
 
 export function computeAuditHash(input: AuditHashInput): string {
-  const payload = [
+  const payload = canonicalJson([
     input.prevHash,
     input.tenantId,
     String(input.seq),
-    input.actorId ?? 'SYSTEM',
+    input.actorId ?? null,
+    input.actorIp ?? null,
     input.action,
     input.entityType,
     input.entityId,
-    canonicalJson(input.beforeJson),
-    canonicalJson(input.afterJson),
+    input.beforeJson ?? null,
+    input.afterJson ?? null,
     input.createdAt.toISOString(),
-  ].join('|');
+  ]);
 
   return createHash('sha256').update(payload, 'utf8').digest('hex');
 }
@@ -77,21 +121,12 @@ export function verifyAuditChain(rows: ReadonlyArray<AuditableRecord>): AuditVer
     const row = ordered[i]!;
     const expectedSeq = i + 1;
 
-    if (row.seq !== expectedSeq) {
+    if (row.seq !== expectedSeq || row.prevHash !== expectedPrevHash) {
       return {
         valid: false,
         totalRecords: ordered.length,
         brokenAtSeq: row.seq,
-        reason: `Expected seq ${expectedSeq} but found ${row.seq}`,
-      };
-    }
-
-    if (row.prevHash !== expectedPrevHash) {
-      return {
-        valid: false,
-        totalRecords: ordered.length,
-        brokenAtSeq: row.seq,
-        reason: 'prev_hash does not match preceding record hash',
+        reason: 'CHAIN_BROKEN',
       };
     }
 
@@ -101,7 +136,7 @@ export function verifyAuditChain(rows: ReadonlyArray<AuditableRecord>): AuditVer
         valid: false,
         totalRecords: ordered.length,
         brokenAtSeq: row.seq,
-        reason: 'current_hash mismatch (record payload or metadata tampered)',
+        reason: 'CHAIN_BROKEN',
       };
     }
 
@@ -109,4 +144,76 @@ export function verifyAuditChain(rows: ReadonlyArray<AuditableRecord>): AuditVer
   }
 
   return { valid: true, totalRecords: ordered.length };
+}
+
+export function computeCheckpointHmac(key: string, input: CheckpointHmacInput): string {
+  const payload = canonicalJson([input.tenantId, String(input.seq), input.headHash]);
+  return createHmac('sha256', key).update(payload, 'utf8').digest('hex');
+}
+
+export function verifyCheckpointHmac(
+  key: string,
+  input: CheckpointHmacVerificationInput,
+): boolean {
+  const expected = Buffer.from(computeCheckpointHmac(key, input), 'hex');
+  const actual = Buffer.from(input.hmac, 'hex');
+  if (actual.length !== expected.length) {
+    return false;
+  }
+  return timingSafeEqual(actual, expected);
+}
+
+export function verifyAuditIntegrity(
+  rows: ReadonlyArray<AuditableRecord>,
+  checkpoints: ReadonlyArray<AuditCheckpointRecord>,
+  checkpointKey: string,
+): AuditIntegrityResult {
+  const chain = verifyAuditChain(rows);
+  if (!chain.valid) {
+    return {
+      valid: false,
+      totalRecords: chain.totalRecords,
+      brokenAtSeq: chain.brokenAtSeq,
+      reason: 'CHAIN_BROKEN',
+    };
+  }
+
+  const orderedRows = [...rows].sort((a, b) => a.seq - b.seq);
+  const highestSeq = orderedRows.length > 0 ? orderedRows[orderedRows.length - 1]!.seq : 0;
+  const orderedCheckpoints = [...checkpoints].sort((a, b) => a.seq - b.seq);
+  let lastCheckpointSeq = 0;
+
+  for (const checkpoint of orderedCheckpoints) {
+    if (checkpoint.seq > highestSeq) {
+      return {
+        valid: false,
+        totalRecords: chain.totalRecords,
+        brokenAtSeq: checkpoint.seq,
+        reason: 'TAIL_TRUNCATED',
+      };
+    }
+
+    if (!verifyCheckpointHmac(checkpointKey, checkpoint)) {
+      return {
+        valid: false,
+        totalRecords: chain.totalRecords,
+        brokenAtSeq: checkpoint.seq,
+        reason: 'CHECKPOINT_HMAC_INVALID',
+      };
+    }
+
+    const record = orderedRows[checkpoint.seq - 1];
+    if (!record || record.seq !== checkpoint.seq || computeAuditHash(record) !== checkpoint.headHash) {
+      return {
+        valid: false,
+        totalRecords: chain.totalRecords,
+        brokenAtSeq: checkpoint.seq,
+        reason: 'CHECKPOINT_MISMATCH',
+      };
+    }
+
+    lastCheckpointSeq = checkpoint.seq;
+  }
+
+  return { valid: true, totalRecords: chain.totalRecords, lastCheckpointSeq };
 }
