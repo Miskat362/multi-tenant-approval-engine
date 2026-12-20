@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  and,
   asc,
   auditCheckpoints,
   auditLogs,
@@ -11,7 +12,6 @@ import {
   createDbClient,
   eq,
   organizations,
-  sql,
   users,
   withTenantTx,
   type DbClientHandle,
@@ -122,14 +122,18 @@ describe.skipIf(!hasDatabase)('Audit checkpoint verification & tamper detection'
     tenantId: string,
     checkpoint: { seq: number; headHash: string; hmac: string },
   ): Promise<void> {
-    await migrator.db.transaction(async (tx) => {
-      await tx.delete(auditCheckpoints).where(eq(auditCheckpoints.tenantId, tenantId));
-      await tx.insert(auditCheckpoints).values({
-        tenantId,
-        ...checkpoint,
-        createdAt: new Date(),
-      });
-    });
+    await withTenantTx(
+      tenantId,
+      async (tx) => {
+        await tx.delete(auditCheckpoints).where(eq(auditCheckpoints.tenantId, tenantId));
+        await tx.insert(auditCheckpoints).values({
+          tenantId,
+          ...checkpoint,
+          createdAt: new Date(),
+        });
+      },
+      migrator.db,
+    );
   }
 
   it('verifies a valid chain and checkpoint', async () => {
@@ -171,10 +175,17 @@ describe.skipIf(!hasDatabase)('Audit checkpoint verification & tamper detection'
       createdAt: middle.createdAt,
     });
 
-    await migrator.db
-      .update(auditLogs)
-      .set({ afterJson: rewrittenAfter, currentHash: rewrittenHash })
-      .where(eq(auditLogs.id, middle.id));
+    const middleUpdated = await withTenantTx(
+      tenantId,
+      async (tx) =>
+        tx
+          .update(auditLogs)
+          .set({ afterJson: rewrittenAfter, currentHash: rewrittenHash })
+          .where(eq(auditLogs.id, middle.id))
+          .returning({ id: auditLogs.id }),
+      migrator.db,
+    );
+    expect(middleUpdated).toHaveLength(1);
 
     let prevHash = rewrittenHash;
     for (const row of rows.slice(2)) {
@@ -191,10 +202,17 @@ describe.skipIf(!hasDatabase)('Audit checkpoint verification & tamper detection'
         prevHash,
         createdAt: row.createdAt,
       });
-      await migrator.db
-        .update(auditLogs)
-        .set({ prevHash, currentHash: rehashed })
-        .where(eq(auditLogs.id, row.id));
+      const downstreamUpdated = await withTenantTx(
+        tenantId,
+        async (tx) =>
+          tx
+            .update(auditLogs)
+            .set({ prevHash, currentHash: rehashed })
+            .where(eq(auditLogs.id, row.id))
+            .returning({ id: auditLogs.id }),
+        migrator.db,
+      );
+      expect(downstreamUpdated).toHaveLength(1);
       prevHash = rehashed;
     }
 
@@ -231,9 +249,16 @@ describe.skipIf(!hasDatabase)('Audit checkpoint verification & tamper detection'
       .orderBy(asc(auditLogs.seq));
     const originalHeadHash = rows[2]!.currentHash;
 
-    await migrator.db.execute(
-      sql`DELETE FROM audit_logs WHERE tenant_id = ${tenantId} AND seq = 3`,
+    const deletedRows = await withTenantTx(
+      tenantId,
+      async (tx) =>
+        tx
+          .delete(auditLogs)
+          .where(and(eq(auditLogs.tenantId, tenantId), eq(auditLogs.seq, 3)))
+          .returning({ id: auditLogs.id }),
+      migrator.db,
     );
+    expect(deletedRows).toHaveLength(1);
 
     await replaceCheckpoints(tenantId, {
       seq: 3,
