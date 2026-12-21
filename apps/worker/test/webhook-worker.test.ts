@@ -1,106 +1,307 @@
 import { describe, expect, it } from 'vitest';
-import { dispatchWebhookJob, type WebhookDeliveryStore } from '../src/webhook-worker';
+import { WebhookDeliveryError } from '../src/retry-policy';
+import {
+  dispatchWebhookJob,
+  type WebhookDeliveryStore,
+  type WebhookDeliveryTargetStatus,
+} from '../src/webhook-worker';
+import { startHttpServer } from './http-test-server';
+
+interface RecordedDelivery {
+  endpointId: string;
+  attempt: number;
+  httpStatus: number | null;
+  responseBody: string | null;
+  errorMessage: string | null;
+}
+
+interface RecordedCompletion {
+  endpointId: string;
+  attempt: number;
+  succeeded: boolean;
+  errorMessage: string | null;
+}
+
+function createFakeStore(options: {
+  url: string;
+  targetStatus?: WebhookDeliveryTargetStatus | null;
+}) {
+  const deliveries: RecordedDelivery[] = [];
+  const completions: RecordedCompletion[] = [];
+
+  const store: WebhookDeliveryStore = {
+    loadDeliveryTarget: async () => {
+      if (options.targetStatus === null) {
+        return null;
+      }
+      return {
+        status: options.targetStatus ?? 'PENDING',
+        endpoint: {
+          id: 'ep-1',
+          url: options.url,
+          secret: 'whsec_test_1234567890abcdef',
+        },
+      };
+    },
+    recordDelivery: async (_tenantId, input) => {
+      deliveries.push({
+        endpointId: input.endpointId,
+        attempt: input.attempt,
+        httpStatus: input.httpStatus,
+        responseBody: input.responseBody,
+        errorMessage: input.errorMessage,
+      });
+    },
+    completeDeliveryTarget: async (_tenantId, input) => {
+      completions.push({
+        endpointId: input.endpointId,
+        attempt: input.attempt,
+        succeeded: input.succeeded,
+        errorMessage: input.errorMessage,
+      });
+    },
+  };
+
+  return { store, deliveries, completions };
+}
+
+function jobInput(attempt = 1, maxAttempts = 5) {
+  return {
+    outboxEventId: 'evt-1',
+    tenantId: 'tenant-1',
+    endpointId: 'ep-1',
+    eventType: 'request.approved',
+    idempotencyKey: 'approval_request:req-1:request.approved:v3',
+    payloadJson: { requestId: 'req-1', status: 'APPROVED' },
+    attempt,
+    maxAttempts,
+  };
+}
+
+async function expectWebhookError(promise: Promise<unknown>): Promise<WebhookDeliveryError> {
+  try {
+    await promise;
+  } catch (err) {
+    expect(err).toBeInstanceOf(WebhookDeliveryError);
+    return err as WebhookDeliveryError;
+  }
+  throw new Error('Expected dispatchWebhookJob to fail');
+}
 
 describe('dispatchWebhookJob', () => {
-  function createFakeStore(endpoints: Array<{ id: string; url: string; secret: string; subscribedEvents: string[] }>) {
-    const deliveries: Array<{ endpointId: string; attempt: number; httpStatus: number | null; errorMessage: string | null }> = [];
-    const statuses: Array<{ status: string; attempts: number; lastError?: string }> = [];
+  it('delivers a signed payload with idempotency header and marks the target succeeded on 200', async () => {
+    const server = await startHttpServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('ok');
+    });
 
-    const store: WebhookDeliveryStore = {
-      listActiveEndpoints: async () => endpoints,
-      recordDelivery: async (_tenantId, input) => {
-        deliveries.push({
-          endpointId: input.endpointId,
-          attempt: input.attempt,
-          httpStatus: input.httpStatus,
-          errorMessage: input.errorMessage,
-        });
-      },
-      markDispatched: async () => {
-        statuses.push({ status: 'DISPATCHED', attempts: 1 });
-      },
-      markFailedAttempt: async (_tenantId, _eventId, attempts, errorMessage, finalFailure) => {
-        statuses.push({
-          status: finalFailure ? 'FAILED' : 'ENQUEUED',
-          attempts,
-          lastError: errorMessage,
-        });
-      },
-    };
+    try {
+      const { store, deliveries, completions } = createFakeStore({ url: server.url });
+      await dispatchWebhookJob(jobInput(), { store });
 
-    return { store, deliveries, statuses };
-  }
-
-  it('delivers signed payload with idempotency header and marks DISPATCHED on 2xx', async () => {
-    const { store, deliveries, statuses } = createFakeStore([
-      {
-        id: 'ep-1',
-        url: 'https://hooks.example.com/approvals',
-        secret: 'whsec_test_1234567890abcdef',
-        subscribedEvents: ['request.approved'],
-      },
-    ]);
-
-    const capturedHeaders: Record<string, string> = {};
-    await dispatchWebhookJob(
-      {
-        outboxEventId: 'evt-1',
-        tenantId: 'tenant-1',
-        eventType: 'request.approved',
-        idempotencyKey: 'approval_request:req-1:request.approved:v3',
-        payloadJson: { requestId: 'req-1', status: 'APPROVED' },
-        attempt: 1,
-        maxAttempts: 5,
-      },
-      {
-        store,
-        fetchFn: async (_url, init) => {
-          const headers = init?.headers as Record<string, string>;
-          Object.assign(capturedHeaders, headers);
-          return new Response('ok', { status: 200 });
+      expect(server.requests).toHaveLength(1);
+      expect(server.requests[0]!.headers['x-idempotency-key']).toBe(
+        'approval_request:req-1:request.approved:v3',
+      );
+      expect(server.requests[0]!.headers['x-webhook-event']).toBe('request.approved');
+      expect(server.requests[0]!.headers['x-webhook-signature']).toMatch(
+        /^t=\d+,v1=[0-9a-f]{64}$/,
+      );
+      expect(deliveries).toEqual([
+        {
+          endpointId: 'ep-1',
+          attempt: 1,
+          httpStatus: 200,
+          responseBody: 'ok',
+          errorMessage: null,
         },
-      },
-    );
-
-    expect(capturedHeaders['X-Idempotency-Key']).toBe('approval_request:req-1:request.approved:v3');
-    expect(capturedHeaders['X-Webhook-Event']).toBe('request.approved');
-    expect(capturedHeaders['X-Webhook-Signature']).toMatch(/^t=\d+,v1=[0-9a-f]{64}$/);
-    expect(deliveries).toEqual([
-      { endpointId: 'ep-1', attempt: 1, httpStatus: 200, errorMessage: null },
-    ]);
-    expect(statuses).toEqual([{ status: 'DISPATCHED', attempts: 1 }]);
+      ]);
+      expect(completions).toEqual([
+        { endpointId: 'ep-1', attempt: 1, succeeded: true, errorMessage: null },
+      ]);
+    } finally {
+      await server.close();
+    }
   });
 
-  it('logs failed attempt and throws for BullMQ retry when endpoint returns 500', async () => {
-    const { store, deliveries, statuses } = createFakeStore([
-      {
-        id: 'ep-1',
-        url: 'https://hooks.example.com/approvals',
-        secret: 'whsec_test_1234567890abcdef',
-        subscribedEvents: ['request.approved'],
-      },
-    ]);
+  it('truncates stored response bodies to 2 KB', async () => {
+    const server = await startHttpServer((_req, res) => {
+      res.writeHead(200);
+      res.end('x'.repeat(3_000));
+    });
 
-    await expect(
-      dispatchWebhookJob(
-        {
-          outboxEventId: 'evt-1',
-          tenantId: 'tenant-1',
-          eventType: 'request.approved',
-          idempotencyKey: 'idem-1',
-          payloadJson: { ok: true },
-          attempt: 2,
-          maxAttempts: 5,
-        },
-        {
-          store,
-          fetchFn: async () => new Response('upstream error', { status: 500 }),
-        },
-      ),
-    ).rejects.toThrow(/500/);
+    try {
+      const { store, deliveries } = createFakeStore({ url: server.url });
+      await dispatchWebhookJob(jobInput(), { store });
 
-    expect(deliveries).toHaveLength(1);
-    expect(deliveries[0]?.httpStatus).toBe(500);
-    expect(statuses[0]).toMatchObject({ status: 'ENQUEUED', attempts: 2 });
+      expect(deliveries[0]!.responseBody).toHaveLength(2_048);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('marks a 400 response as a permanent target failure without retrying', async () => {
+    const server = await startHttpServer((_req, res) => {
+      res.writeHead(400);
+      res.end('bad request');
+    });
+
+    try {
+      const { store, deliveries, completions } = createFakeStore({ url: server.url });
+      const err = await expectWebhookError(
+        dispatchWebhookJob(jobInput(1, 5), { store }),
+      );
+
+      expect(err.retryable).toBe(false);
+      expect(server.requests).toHaveLength(1);
+      expect(deliveries[0]).toMatchObject({ attempt: 1, httpStatus: 400 });
+      expect(completions).toEqual([
+        { endpointId: 'ep-1', attempt: 1, succeeded: false, errorMessage: 'HTTP 400' },
+      ]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('retries a 408 request timeout response', async () => {
+    const server = await startHttpServer((_req, res) => {
+      res.writeHead(408);
+      res.end('timeout');
+    });
+
+    try {
+      const { store, completions } = createFakeStore({ url: server.url });
+      const err = await expectWebhookError(
+        dispatchWebhookJob(jobInput(2, 5), { store }),
+      );
+
+      expect(err.retryable).toBe(true);
+      expect(completions).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('retries a 429 response and carries a capped Retry-After delay', async () => {
+    const server = await startHttpServer((_req, res) => {
+      res.writeHead(429, { 'Retry-After': '30' });
+      res.end('slow down');
+    });
+
+    try {
+      const { store, completions } = createFakeStore({ url: server.url });
+      const err = await expectWebhookError(
+        dispatchWebhookJob(jobInput(1, 5), { store }),
+      );
+
+      expect(err.retryable).toBe(true);
+      expect(err.retryAfterMs).toBe(30_000);
+      expect(completions).toEqual([]);
+
+      const capped = await startHttpServer((_req, res) => {
+        res.writeHead(429, { 'Retry-After': '120' });
+        res.end('slow down');
+      });
+      try {
+        const cappedFake = createFakeStore({ url: capped.url });
+        const cappedErr = await expectWebhookError(
+          dispatchWebhookJob(jobInput(1, 5), { store: cappedFake.store }),
+        );
+        expect(cappedErr.retryAfterMs).toBe(60_000);
+      } finally {
+        await capped.close();
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('retries a 500 response until the final attempt is exhausted', async () => {
+    const server = await startHttpServer((_req, res) => {
+      res.writeHead(500);
+      res.end('upstream error');
+    });
+
+    try {
+      const { store, deliveries, completions } = createFakeStore({ url: server.url });
+      const err = await expectWebhookError(
+        dispatchWebhookJob(jobInput(5, 5), { store }),
+      );
+
+      expect(err.retryable).toBe(false);
+      expect(deliveries).toHaveLength(1);
+      expect(deliveries[0]).toMatchObject({ attempt: 5, httpStatus: 500 });
+      expect(completions).toEqual([
+        { endpointId: 'ep-1', attempt: 5, succeeded: false, errorMessage: 'HTTP 500' },
+      ]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('records and retries network errors', async () => {
+    const server = await startHttpServer((_req, res) => {
+      res.socket?.destroy();
+    });
+
+    try {
+      const { store, deliveries, completions } = createFakeStore({ url: server.url });
+      const err = await expectWebhookError(
+        dispatchWebhookJob(jobInput(1, 5), { store }),
+      );
+
+      expect(err.retryable).toBe(true);
+      expect(err.httpStatus).toBeNull();
+      expect(deliveries).toHaveLength(1);
+      expect(deliveries[0]!.httpStatus).toBeNull();
+      expect(deliveries[0]!.responseBody).toBeNull();
+      expect(deliveries[0]!.errorMessage).toBeTruthy();
+      expect(completions).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('records and retries timeouts', async () => {
+    const server = await startHttpServer(() => {
+      // Intentionally never respond.
+    });
+
+    try {
+      const { store, deliveries, completions } = createFakeStore({ url: server.url });
+      const err = await expectWebhookError(
+        dispatchWebhookJob(jobInput(1, 5), { store, timeoutMs: 50 }),
+      );
+
+      expect(err.retryable).toBe(true);
+      expect(err.httpStatus).toBeNull();
+      expect(deliveries).toHaveLength(1);
+      expect(deliveries[0]!.httpStatus).toBeNull();
+      expect(deliveries[0]!.errorMessage).toMatch(/timed out/i);
+      expect(completions).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('never re-delivers a target that is already in a final state', async () => {
+    const server = await startHttpServer((_req, res) => {
+      res.writeHead(200);
+      res.end('ok');
+    });
+
+    try {
+      const { store, deliveries, completions } = createFakeStore({
+        url: server.url,
+        targetStatus: 'SUCCEEDED',
+      });
+      await dispatchWebhookJob(jobInput(), { store });
+
+      expect(server.requests).toEqual([]);
+      expect(deliveries).toEqual([]);
+      expect(completions).toEqual([]);
+    } finally {
+      await server.close();
+    }
   });
 });
