@@ -41,10 +41,10 @@ describe('loadWorkerEnv audit checkpoint config', () => {
     expect(loadWorkerEnv().auditCheckpointIntervalMs).toBe(15_000);
   });
 
-  it('defaults the outbox lease to 120000ms and accepts an override', () => {
+  it('defaults the outbox lease to 300000ms and accepts an override', () => {
     process.env.AUDIT_CHECKPOINT_KEY = 'w'.repeat(32);
     delete process.env.OUTBOX_LEASE_MS;
-    expect(loadWorkerEnv().outboxLeaseMs).toBe(120_000);
+    expect(loadWorkerEnv().outboxLeaseMs).toBe(300_000);
 
     process.env.OUTBOX_LEASE_MS = '2500';
     expect(loadWorkerEnv().outboxLeaseMs).toBe(2_500);

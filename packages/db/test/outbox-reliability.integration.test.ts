@@ -141,6 +141,7 @@ describe.skipIf(!hasDatabase)('Outbox lease schema and delivery target isolation
       proconfig: string[] | null;
       pronargdefaults: number;
       args: string;
+      call_args: string;
       runtime_exec: boolean;
     }>(sql`
       SELECT
@@ -148,6 +149,7 @@ describe.skipIf(!hasDatabase)('Outbox lease schema and delivery target isolation
         p.proconfig,
         p.pronargdefaults,
         pg_get_function_identity_arguments(p.oid) AS args,
+        pg_get_function_arguments(p.oid) AS call_args,
         has_function_privilege('app_runtime', p.oid, 'EXECUTE') AS runtime_exec
       FROM pg_proc p
       WHERE p.proname = 'claim_pending_outbox_events'
@@ -159,6 +161,7 @@ describe.skipIf(!hasDatabase)('Outbox lease schema and delivery target isolation
     expect(functionInfo.rows[0]!.pronargdefaults).toBe(2);
     expect(functionInfo.rows[0]!.args).toContain('batch_size integer');
     expect(functionInfo.rows[0]!.args).toContain('lease_ms integer');
+    expect(functionInfo.rows[0]!.call_args).toContain('DEFAULT 300000');
     expect(functionInfo.rows[0]!.runtime_exec).toBe(true);
 
     const column = await migrator.db.execute<{ column_name: string }>(sql`
@@ -181,6 +184,10 @@ describe.skipIf(!hasDatabase)('Outbox lease schema and delivery target isolation
     });
     const staleEnqueued = await insertOutboxEvent(tenantId, {
       status: 'ENQUEUED',
+      claimedAt: new Date(Date.now() - 6 * 60_000),
+    });
+    const recentEnqueued = await insertOutboxEvent(tenantId, {
+      status: 'ENQUEUED',
       claimedAt: new Date(Date.now() - 3 * 60_000),
     });
     const shortLease = await insertOutboxEvent(tenantId, {
@@ -196,6 +203,7 @@ describe.skipIf(!hasDatabase)('Outbox lease schema and delivery target isolation
     expect(defaultIds).toContain(staleEnqueued.id);
     expect(defaultIds).not.toContain(future.id);
     expect(defaultIds).not.toContain(freshEnqueued.id);
+    expect(defaultIds).not.toContain(recentEnqueued.id);
     expect(defaultIds).not.toContain(shortLease.id);
     expect(defaultResult.rows.find((row) => row.id === due.id)?.claimed_at).toBeTruthy();
 

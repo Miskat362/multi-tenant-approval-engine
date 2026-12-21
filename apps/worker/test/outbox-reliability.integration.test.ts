@@ -14,13 +14,15 @@ import {
   webhookDeliveries,
   webhookDeliveryTargets,
   webhookEndpoints,
+  withTenantTx,
   type DbClientHandle,
 } from '@approval-engine/db';
-import { pollAndEnqueueOutbox } from '../src/outbox-poller';
+import { pollAndEnqueueOutbox, webhookJobId } from '../src/outbox-poller';
 import {
   WEBHOOK_MAX_ATTEMPTS,
   createWebhookBackoffStrategy,
   dispatchWebhookJob,
+  pgWebhookStore,
   type WebhookJobPayload,
 } from '../src/webhook-worker';
 import { startHttpServer, type TestHttpServer } from './http-test-server';
@@ -159,7 +161,11 @@ describe.skipIf(!hasIntegration)('Outbox reliability with local HTTP, Postgres, 
     return server;
   }
 
-  async function createQueueRig(queueName: string, workerCount = 1): Promise<TestQueueRig> {
+  async function createQueueRig(
+    queueName: string,
+    workerCount = 1,
+    options: { backoffDelaysMs?: readonly number[] } = {},
+  ): Promise<TestQueueRig> {
     const producerConn = new IORedis(redisUrl!, { maxRetriesPerRequest: null });
     const queue = new Queue<WebhookJobPayload>(queueName, { connection: producerConn });
     const workerConns: IORedis[] = [];
@@ -181,7 +187,9 @@ describe.skipIf(!hasIntegration)('Outbox reliability with local HTTP, Postgres, 
           connection: conn,
           concurrency: 5,
           settings: {
-            backoffStrategy: createWebhookBackoffStrategy([5, 5, 5, 5, 5]),
+            backoffStrategy: createWebhookBackoffStrategy(
+              options.backoffDelaysMs ?? [5, 5, 5, 5, 5],
+            ),
           },
         },
       );
@@ -235,6 +243,47 @@ describe.skipIf(!hasIntegration)('Outbox reliability with local HTTP, Postgres, 
       .from(webhookDeliveries)
       .where(eq(webhookDeliveries.outboxEventId, eventId))
       .orderBy(asc(webhookDeliveries.endpointId), asc(webhookDeliveries.attempt));
+  }
+
+  async function setupSucceededAAndRetryingB(label: string, backoffMs: number) {
+    const tenantId = await createTenant(label);
+    let bAttempts = 0;
+    const server = await startServer((req, res) => {
+      if (req.url === '/b') {
+        bAttempts += 1;
+        if (bAttempts === 1) {
+          res.writeHead(500);
+          res.end('retry');
+          return;
+        }
+      }
+      res.writeHead(200);
+      res.end('ok');
+    });
+    const aEndpoint = await createEndpoint(tenantId, `${server.url}/a`);
+    const bEndpoint = await createEndpoint(tenantId, `${server.url}/b`);
+    const event = await createOutboxEvent(tenantId);
+    const rig = await createQueueRig(
+      `webhook-lease-${label.toLowerCase().replace(/\s+/g, '-')}-${randomUUID()}`,
+      1,
+      { backoffDelaysMs: [backoffMs, backoffMs, backoffMs, backoffMs, backoffMs] },
+    );
+
+    await pollAndEnqueueOutbox(rig.queue, 10, { leaseMs: 30, db: runtime.db });
+    await waitFor(async () => {
+      const targets = await getTargets(event.id);
+      const deliveries = await getDeliveries(event.id);
+      const aTarget = targets.find((target) => target.endpointId === aEndpoint);
+      const bTarget = targets.find((target) => target.endpointId === bEndpoint);
+      const bFirst = deliveries.find((delivery) => delivery.endpointId === bEndpoint);
+      return (
+        aTarget?.status === 'SUCCEEDED' &&
+        bTarget?.status === 'PENDING' &&
+        bFirst?.httpStatus === 500
+      );
+    });
+
+    return { tenantId, server, aEndpoint, bEndpoint, event, rig };
   }
 
   it('claims due PENDING rows and stale ENQUEUED rows using the lease parameter default and override', async () => {
@@ -434,6 +483,246 @@ describe.skipIf(!hasIntegration)('Outbox reliability with local HTTP, Postgres, 
     expect(row?.status).toBe('DISPATCHED');
     expect(row?.processedAt).toBeTruthy();
     expect(await getTargets(event.id)).toEqual([]);
+    expect(await rig.queue.getJobCounts('waiting', 'delayed', 'active')).toEqual({
+      waiting: 0,
+      delayed: 0,
+      active: 0,
+    });
+  });
+
+  it('does not re-deliver a succeeded endpoint when a stale lease is re-claimed while another endpoint retries', async () => {
+    const { server, aEndpoint, bEndpoint, event, rig } = await setupSucceededAAndRetryingB(
+      'Worker Reclaim Partial',
+      1_500,
+    );
+
+    const before = await getOutboxEvent(event.id);
+    expect(before?.status).toBe('ENQUEUED');
+    expect(before?.claimedAt).toBeTruthy();
+
+    await sleep(60);
+    const reclaimed = await pollAndEnqueueOutbox(rig.queue, 10, {
+      leaseMs: 30,
+      db: runtime.db,
+    });
+    expect(reclaimed).toBeGreaterThanOrEqual(1);
+
+    const afterClaim = await getOutboxEvent(event.id);
+    expect(afterClaim?.status).toBe('ENQUEUED');
+    expect(afterClaim?.claimedAt).toBeTruthy();
+    expect(new Date(afterClaim!.claimedAt!).getTime()).toBeGreaterThan(
+      new Date(before!.claimedAt!).getTime(),
+    );
+
+    await waitFor(async () => {
+      const row = await getOutboxEvent(event.id);
+      return row?.status === 'DISPATCHED';
+    });
+
+    expect(server.requests.filter((req) => req.url === '/a')).toHaveLength(1);
+    expect(server.requests.filter((req) => req.url === '/b')).toHaveLength(2);
+
+    const deliveries = await getDeliveries(event.id);
+    expect(deliveries.filter((delivery) => delivery.endpointId === aEndpoint)).toHaveLength(1);
+    expect(
+      deliveries
+        .filter((delivery) => delivery.endpointId === bEndpoint)
+        .map((delivery) => [delivery.attempt, delivery.httpStatus]),
+    ).toEqual([
+      [1, 500],
+      [2, 200],
+    ]);
+
+    const targets = await getTargets(event.id);
+    expect(Object.fromEntries(targets.map((target) => [target.endpointId, target.status]))).toEqual({
+      [aEndpoint]: 'SUCCEEDED',
+      [bEndpoint]: 'SUCCEEDED',
+    });
+  });
+
+  it('does not re-deliver when a completed BullMQ job was removed from Redis before re-claim', async () => {
+    const { server, aEndpoint, event, rig } = await setupSucceededAAndRetryingB(
+      'Worker Reclaim Removed Job',
+      1_500,
+    );
+
+    const aJobId = webhookJobId(event.id, aEndpoint);
+    expect(aJobId).toBe(`${event.id}_${aEndpoint}`);
+
+    const aJob = await waitFor(async () => {
+      const job = await rig.queue.getJob(aJobId);
+      if (!job) {
+        return null;
+      }
+      return (await job.getState()) === 'completed' ? job : null;
+    });
+    await aJob.remove();
+    expect(await rig.queue.getJob(aJobId)).toBeUndefined();
+
+    await sleep(60);
+    const reclaimed = await pollAndEnqueueOutbox(rig.queue, 10, {
+      leaseMs: 30,
+      db: runtime.db,
+    });
+    expect(reclaimed).toBeGreaterThanOrEqual(1);
+    expect(await rig.queue.getJob(aJobId)).toBeUndefined();
+
+    await waitFor(async () => {
+      const row = await getOutboxEvent(event.id);
+      return row?.status === 'DISPATCHED';
+    });
+
+    expect(server.requests.filter((req) => req.url === '/a')).toHaveLength(1);
+    const deliveries = await getDeliveries(event.id);
+    expect(deliveries.filter((delivery) => delivery.endpointId === aEndpoint)).toHaveLength(1);
+  });
+
+  it('does not call the HTTP endpoint when the job target is already SUCCEEDED', async () => {
+    const tenantId = await createTenant('Worker Skip Succeeded Target');
+    const server = await startServer((_req, res) => {
+      res.writeHead(200);
+      res.end('ok');
+    });
+    const endpointId = await createEndpoint(tenantId, server.url);
+    const event = await createOutboxEvent(tenantId);
+
+    await withTenantTx(
+      tenantId,
+      async (tx) => {
+        await tx.insert(webhookDeliveryTargets).values({
+          tenantId,
+          outboxEventId: event.id,
+          endpointId,
+          status: 'SUCCEEDED',
+        });
+      },
+      runtime.db,
+    );
+
+    await dispatchWebhookJob({
+      outboxEventId: event.id,
+      tenantId,
+      endpointId,
+      eventType: event.eventType,
+      idempotencyKey: event.idempotencyKey,
+      payloadJson: event.payloadJson,
+      attempt: 1,
+      maxAttempts: WEBHOOK_MAX_ATTEMPTS,
+    });
+
+    expect(server.requests).toHaveLength(0);
+    expect(await getDeliveries(event.id)).toEqual([]);
+  });
+
+  it('finalizes target completion idempotently in the same transaction', async () => {
+    const tenantId = await createTenant('Worker Idempotent Finalize');
+    const endpointId = await createEndpoint(tenantId, 'https://hooks.example.test/idempotent');
+    const event = await createOutboxEvent(tenantId);
+
+    await migrator.db
+      .update(outboxEvents)
+      .set({ status: 'ENQUEUED', claimedAt: new Date() })
+      .where(eq(outboxEvents.id, event.id));
+    await withTenantTx(
+      tenantId,
+      async (tx) => {
+        await tx.insert(webhookDeliveryTargets).values({
+          tenantId,
+          outboxEventId: event.id,
+          endpointId,
+        });
+      },
+      runtime.db,
+    );
+
+    await pgWebhookStore.completeDeliveryTarget(tenantId, {
+      outboxEventId: event.id,
+      endpointId,
+      attempt: 1,
+      succeeded: true,
+      errorMessage: null,
+    });
+
+    const first = await getOutboxEvent(event.id);
+    expect(first?.status).toBe('DISPATCHED');
+    expect(first?.processedAt).toBeTruthy();
+    const targetsAfterFirst = await getTargets(event.id);
+    expect(targetsAfterFirst.map((target) => target.status)).toEqual(['SUCCEEDED']);
+
+    await pgWebhookStore.completeDeliveryTarget(tenantId, {
+      outboxEventId: event.id,
+      endpointId,
+      attempt: 1,
+      succeeded: false,
+      errorMessage: 'duplicate completion',
+    });
+
+    const second = await getOutboxEvent(event.id);
+    expect(second?.status).toBe('DISPATCHED');
+    expect(new Date(second!.processedAt!).getTime()).toBe(
+      new Date(first!.processedAt!).getTime(),
+    );
+    expect(second?.attempts).toBe(first?.attempts);
+    const targetsAfterSecond = await getTargets(event.id);
+    expect(targetsAfterSecond.map((target) => target.status)).toEqual(['SUCCEEDED']);
+    expect(targetsAfterSecond[0]!.lastError).toBeNull();
+  });
+
+  it('finalizes a stuck ENQUEUED outbox row with all targets final on re-claim without HTTP calls', async () => {
+    const tenantId = await createTenant('Worker Stuck Finalize');
+    const server = await startServer((_req, res) => {
+      res.writeHead(200);
+      res.end('ok');
+    });
+    const endpointId = await createEndpoint(tenantId, server.url);
+    const successEvent = await createOutboxEvent(tenantId);
+    const failedEvent = await createOutboxEvent(tenantId);
+    const staleClaimedAt = new Date(Date.now() - 10 * 60_000);
+
+    for (const event of [successEvent, failedEvent]) {
+      await migrator.db
+        .update(outboxEvents)
+        .set({ status: 'ENQUEUED', claimedAt: staleClaimedAt })
+        .where(eq(outboxEvents.id, event.id));
+    }
+
+    await withTenantTx(
+      tenantId,
+      async (tx) => {
+        await tx.insert(webhookDeliveryTargets).values([
+          {
+            tenantId,
+            outboxEventId: successEvent.id,
+            endpointId,
+            status: 'SUCCEEDED',
+          },
+          {
+            tenantId,
+            outboxEventId: failedEvent.id,
+            endpointId,
+            status: 'FAILED',
+            lastError: 'HTTP 400',
+          },
+        ]);
+      },
+      runtime.db,
+    );
+
+    const rig = await createQueueRig(`webhook-stuck-${randomUUID()}`, 0);
+    const claimed = await pollAndEnqueueOutbox(rig.queue, 10, {
+      leaseMs: 60_000,
+      db: runtime.db,
+    });
+    expect(claimed).toBeGreaterThanOrEqual(1);
+
+    const successRow = await getOutboxEvent(successEvent.id);
+    expect(successRow?.status).toBe('DISPATCHED');
+    expect(successRow?.processedAt).toBeTruthy();
+    const failedRow = await getOutboxEvent(failedEvent.id);
+    expect(failedRow?.status).toBe('FAILED');
+    expect(failedRow?.lastError).toContain('HTTP 400');
+
+    expect(server.requests).toHaveLength(0);
     expect(await rig.queue.getJobCounts('waiting', 'delayed', 'active')).toEqual({
       waiting: 0,
       delayed: 0,
