@@ -50,18 +50,34 @@ async function expectPgErrorCode(promise: Promise<unknown>, expectedCode: string
   throw new Error(`Expected PostgreSQL error ${expectedCode}, but the operation succeeded`);
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+type ClaimedOutboxRow = {
+  id: string;
+  status: string;
+  claimed_at: Date | string | null;
+};
+
 describe.skipIf(!hasDatabase)('Outbox lease schema and delivery target isolation', () => {
   let migrator: DbClientHandle;
   let runtime: DbClientHandle;
-  let lockClient: Awaited<ReturnType<DbClientHandle['pool']['connect']>> | null = null;
+  let runtime2: DbClientHandle;
+  let unlockOutboxTests: (() => Promise<void>) | null = null;
   const tenantIds: string[] = [];
 
   beforeAll(async () => {
     migrator = createDbClient(migratorUrl!);
     runtime = createDbClient(runtimeUrl!);
+    runtime2 = createDbClient(runtimeUrl!);
     // Serialize cross-tenant claim/poller tests in packages/db and apps/worker on the same CI database.
-    lockClient = await migrator.pool.connect();
+    const lockClient = await migrator.pool.connect();
     await lockClient.query('SELECT pg_advisory_lock($1::bigint)', [OUTBOX_TEST_LOCK_KEY]);
+    unlockOutboxTests = async () => {
+      await lockClient.query('SELECT pg_advisory_unlock($1::bigint)', [OUTBOX_TEST_LOCK_KEY]);
+      lockClient.release();
+    };
   });
 
   afterAll(async () => {
@@ -70,10 +86,10 @@ describe.skipIf(!hasDatabase)('Outbox lease schema and delivery target isolation
         await migrator.db.delete(organizations).where(eq(organizations.id, tenantId));
       }
     }
-    if (lockClient) {
-      await lockClient.query('SELECT pg_advisory_unlock($1::bigint)', [OUTBOX_TEST_LOCK_KEY]);
-      lockClient.release();
+    if (unlockOutboxTests) {
+      await unlockOutboxTests();
     }
+    await runtime2?.close();
     await runtime?.close();
     await migrator?.close();
   });
@@ -87,7 +103,10 @@ describe.skipIf(!hasDatabase)('Outbox lease schema and delivery target isolation
     return org!.id;
   }
 
-  async function insertOutboxEvent(tenantId: string) {
+  async function insertOutboxEvent(
+    tenantId: string,
+    overrides: Partial<typeof outboxEvents.$inferInsert> = {},
+  ) {
     const [event] = await migrator.db
       .insert(outboxEvents)
       .values({
@@ -97,6 +116,7 @@ describe.skipIf(!hasDatabase)('Outbox lease schema and delivery target isolation
         eventType: 'request.approved',
         payloadJson: { ok: true },
         idempotencyKey: `outbox-${randomUUID()}`,
+        ...overrides,
       })
       .returning();
     return event!;
@@ -147,6 +167,64 @@ describe.skipIf(!hasDatabase)('Outbox lease schema and delivery target isolation
       WHERE table_name = 'outbox_events' AND column_name = 'claimed_at'
     `);
     expect(column.rows).toHaveLength(1);
+  });
+
+  it('claims due PENDING rows and stale ENQUEUED rows, and honors a short lease', async () => {
+    const tenantId = await createTenant('Outbox Lease Claim');
+    const due = await insertOutboxEvent(tenantId);
+    const future = await insertOutboxEvent(tenantId, {
+      nextAttemptAt: new Date(Date.now() + 3_600_000),
+    });
+    const freshEnqueued = await insertOutboxEvent(tenantId, {
+      status: 'ENQUEUED',
+      claimedAt: new Date(),
+    });
+    const staleEnqueued = await insertOutboxEvent(tenantId, {
+      status: 'ENQUEUED',
+      claimedAt: new Date(Date.now() - 3 * 60_000),
+    });
+    const shortLease = await insertOutboxEvent(tenantId, {
+      status: 'ENQUEUED',
+      claimedAt: new Date(),
+    });
+
+    const defaultResult = await runtime.db.execute<ClaimedOutboxRow>(
+      sql`SELECT * FROM claim_pending_outbox_events(${1000}::integer)`,
+    );
+    const defaultIds = defaultResult.rows.map((row) => row.id);
+    expect(defaultIds).toContain(due.id);
+    expect(defaultIds).toContain(staleEnqueued.id);
+    expect(defaultIds).not.toContain(future.id);
+    expect(defaultIds).not.toContain(freshEnqueued.id);
+    expect(defaultIds).not.toContain(shortLease.id);
+    expect(defaultResult.rows.find((row) => row.id === due.id)?.claimed_at).toBeTruthy();
+
+    await sleep(30);
+    const shortResult = await runtime.db.execute<ClaimedOutboxRow>(
+      sql`SELECT * FROM claim_pending_outbox_events(${1000}::integer, ${10}::integer)`,
+    );
+    expect(shortResult.rows.map((row) => row.id)).toContain(shortLease.id);
+  });
+
+  it('never returns the same event to two concurrent claim calls', async () => {
+    const tenantId = await createTenant('Outbox Concurrent Claim');
+    const events = await Promise.all(
+      Array.from({ length: 5 }, () => insertOutboxEvent(tenantId)),
+    );
+
+    const [first, second] = await Promise.all([
+      runtime.db.execute<ClaimedOutboxRow>(
+        sql`SELECT * FROM claim_pending_outbox_events(${1000}::integer, ${120_000}::integer)`,
+      ),
+      runtime2.db.execute<ClaimedOutboxRow>(
+        sql`SELECT * FROM claim_pending_outbox_events(${1000}::integer, ${120_000}::integer)`,
+      ),
+    ]);
+    const claimedIds = [...first.rows, ...second.rows].map((row) => row.id);
+
+    for (const event of events) {
+      expect(claimedIds.filter((id) => id === event.id)).toHaveLength(1);
+    }
   });
 
   it('enforces tenant composite FKs, uniqueness, RLS, and minimal privileges on targets', async () => {

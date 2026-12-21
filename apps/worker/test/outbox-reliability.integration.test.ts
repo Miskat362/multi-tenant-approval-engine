@@ -1,13 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { Queue, Worker } from 'bullmq';
-import { and, asc, eq, sql } from 'drizzle-orm';
 import IORedis from 'ioredis';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  and,
+  asc,
   closeAllDbPools,
   createDbClient,
+  eq,
   outboxEvents,
   organizations,
+  sql,
   webhookDeliveries,
   webhookDeliveryTargets,
   webhookEndpoints,
@@ -70,7 +73,7 @@ describe.skipIf(!hasIntegration)('Outbox reliability with local HTTP, Postgres, 
   let migrator: DbClientHandle;
   let runtime: DbClientHandle;
   let runtime2: DbClientHandle;
-  let lockClient: Awaited<ReturnType<DbClientHandle['pool']['connect']>> | null = null;
+  let unlockOutboxTests: (() => Promise<void>) | null = null;
   const tenantIds: string[] = [];
   const openResources: Array<() => Promise<void>> = [];
 
@@ -79,8 +82,12 @@ describe.skipIf(!hasIntegration)('Outbox reliability with local HTTP, Postgres, 
     runtime = createDbClient(runtimeUrl!);
     runtime2 = createDbClient(runtimeUrl!);
     // Serialize cross-tenant claim/poller tests in packages/db and apps/worker on the same CI database.
-    lockClient = await migrator.pool.connect();
+    const lockClient = await migrator.pool.connect();
     await lockClient.query('SELECT pg_advisory_lock($1::bigint)', [OUTBOX_TEST_LOCK_KEY]);
+    unlockOutboxTests = async () => {
+      await lockClient.query('SELECT pg_advisory_unlock($1::bigint)', [OUTBOX_TEST_LOCK_KEY]);
+      lockClient.release();
+    };
   });
 
   afterAll(async () => {
@@ -91,9 +98,8 @@ describe.skipIf(!hasIntegration)('Outbox reliability with local HTTP, Postgres, 
       await migrator.db.delete(organizations).where(eq(organizations.id, tenantId));
     }
     await closeAllDbPools();
-    if (lockClient) {
-      await lockClient.query('SELECT pg_advisory_unlock($1::bigint)', [OUTBOX_TEST_LOCK_KEY]);
-      lockClient.release();
+    if (unlockOutboxTests) {
+      await unlockOutboxTests();
     }
     await runtime2.close();
     await runtime.close();
