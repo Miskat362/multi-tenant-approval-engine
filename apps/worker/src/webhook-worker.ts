@@ -7,6 +7,7 @@ import {
   webhookDeliveryTargets,
   webhookEndpoints,
   withTenantTx,
+  type DbTransaction,
 } from '@approval-engine/db';
 import {
   WebhookDeliveryError,
@@ -73,6 +74,46 @@ export interface WebhookDeliveryStore {
   ): Promise<void>;
 }
 
+export async function finalizeOutboxEventInTx(
+  tx: DbTransaction,
+  outboxEventId: string,
+  now: Date,
+): Promise<void> {
+  const targets = await tx
+    .select({
+      status: webhookDeliveryTargets.status,
+      lastError: webhookDeliveryTargets.lastError,
+    })
+    .from(webhookDeliveryTargets)
+    .where(eq(webhookDeliveryTargets.outboxEventId, outboxEventId));
+
+  if (targets.length === 0 || targets.some((target) => target.status === 'PENDING')) {
+    return;
+  }
+
+  const failedErrors = targets
+    .filter((target) => target.status === 'FAILED')
+    .map((target) => target.lastError)
+    .filter((message): message is string => Boolean(message));
+
+  if (failedErrors.length > 0) {
+    await tx
+      .update(outboxEvents)
+      .set({
+        status: 'FAILED',
+        lastError: failedErrors.join('; '),
+        processedAt: now,
+      })
+      .where(eq(outboxEvents.id, outboxEventId));
+    return;
+  }
+
+  await tx
+    .update(outboxEvents)
+    .set({ status: 'DISPATCHED', lastError: null, processedAt: now })
+    .where(eq(outboxEvents.id, outboxEventId));
+}
+
 export const pgWebhookStore: WebhookDeliveryStore = {
   async loadDeliveryTarget(tenantId, outboxEventId, endpointId) {
     return withTenantTx(tenantId, async (tx) => {
@@ -134,6 +175,17 @@ export const pgWebhookStore: WebhookDeliveryStore = {
     await withTenantTx(tenantId, async (tx) => {
       const now = new Date();
 
+      // Lock the outbox row first, then update the target and finalize in the same transaction.
+      const [event] = await tx
+        .select({ status: outboxEvents.status })
+        .from(outboxEvents)
+        .where(eq(outboxEvents.id, input.outboxEventId))
+        .for('update');
+
+      if (!event) {
+        return;
+      }
+
       await tx
         .update(webhookDeliveryTargets)
         .set({
@@ -154,49 +206,11 @@ export const pgWebhookStore: WebhookDeliveryStore = {
         .set({ attempts: sql`GREATEST(${outboxEvents.attempts}, ${input.attempt})` })
         .where(eq(outboxEvents.id, input.outboxEventId));
 
-      const [event] = await tx
-        .select({ status: outboxEvents.status })
-        .from(outboxEvents)
-        .where(eq(outboxEvents.id, input.outboxEventId))
-        .for('update');
-
-      if (!event || event.status === 'DISPATCHED' || event.status === 'FAILED') {
+      if (event.status === 'DISPATCHED' || event.status === 'FAILED') {
         return;
       }
 
-      const targets = await tx
-        .select({
-          status: webhookDeliveryTargets.status,
-          lastError: webhookDeliveryTargets.lastError,
-        })
-        .from(webhookDeliveryTargets)
-        .where(eq(webhookDeliveryTargets.outboxEventId, input.outboxEventId));
-
-      if (targets.length === 0 || targets.some((target) => target.status === 'PENDING')) {
-        return;
-      }
-
-      const failedErrors = targets
-        .filter((target) => target.status === 'FAILED')
-        .map((target) => target.lastError)
-        .filter((message): message is string => Boolean(message));
-
-      if (failedErrors.length > 0) {
-        await tx
-          .update(outboxEvents)
-          .set({
-            status: 'FAILED',
-            lastError: failedErrors.join('; '),
-            processedAt: now,
-          })
-          .where(eq(outboxEvents.id, input.outboxEventId));
-        return;
-      }
-
-      await tx
-        .update(outboxEvents)
-        .set({ status: 'DISPATCHED', lastError: null, processedAt: now })
-        .where(eq(outboxEvents.id, input.outboxEventId));
+      await finalizeOutboxEventInTx(tx, input.outboxEventId, now);
     });
   },
 };

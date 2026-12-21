@@ -52,7 +52,7 @@ DROP FUNCTION IF EXISTS claim_pending_outbox_events(integer);
 --> statement-breakpoint
 CREATE OR REPLACE FUNCTION claim_pending_outbox_events(
   batch_size integer DEFAULT 50,
-  lease_ms integer DEFAULT 120000
+  lease_ms integer DEFAULT 300000
 )
 RETURNS SETOF outbox_events
 LANGUAGE sql

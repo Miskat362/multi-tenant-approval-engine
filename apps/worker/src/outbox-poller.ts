@@ -1,5 +1,4 @@
 import {
-  and,
   eq,
   getRuntimeDb,
   outboxEvents,
@@ -13,10 +12,13 @@ import type { JobsOptions } from 'bullmq';
 import {
   WEBHOOK_BACKOFF_TYPE,
   WEBHOOK_MAX_ATTEMPTS,
+  finalizeOutboxEventInTx,
   type WebhookJobPayload,
 } from './webhook-worker';
 
-export const DEFAULT_OUTBOX_LEASE_MS = 120_000;
+// Worst-case retry time: 5 attempts x 10s timeout + 62s backoff (2+4+8+16+32s)
+// + 60s capped Retry-After = 172s, comfortably below the 5-minute (300s) lease.
+export const DEFAULT_OUTBOX_LEASE_MS = 300_000;
 
 type ClaimedOutboxRow = {
   [key: string]: unknown;
@@ -37,7 +39,7 @@ export interface PollOutboxOptions {
 }
 
 export function webhookJobId(outboxEventId: string, endpointId: string): string {
-  return `${outboxEventId}:${endpointId}`;
+  return `${outboxEventId}_${endpointId}`;
 }
 
 async function addWebhookJob(
@@ -54,16 +56,7 @@ async function addWebhookJob(
     removeOnFail: 500,
   };
 
-  try {
-    await queue.add(name, data, options);
-  } catch (err) {
-    // BullMQ reserves most colon-separated ids; keep the required deterministic id and add a suffix.
-    if (err instanceof Error && err.message.includes('Custom Id cannot contain :')) {
-      await queue.add(name, data, { ...options, jobId: `${jobId}:delivery` });
-      return;
-    }
-    throw err;
-  }
+  await queue.add(name, data, options);
 }
 
 /**
@@ -77,6 +70,17 @@ export async function snapshotDeliveryTargets(
   return withTenantTx(
     event.tenant_id,
     async (tx) => {
+      // Lock the outbox row first so snapshot/finalization share a consistent row order.
+      const [outbox] = await tx
+        .select({ status: outboxEvents.status })
+        .from(outboxEvents)
+        .where(eq(outboxEvents.id, event.id))
+        .for('update');
+
+      if (!outbox || outbox.status === 'DISPATCHED' || outbox.status === 'FAILED') {
+        return [];
+      }
+
       const existing = await tx
         .select({ id: webhookDeliveryTargets.id })
         .from(webhookDeliveryTargets)
@@ -100,9 +104,7 @@ export async function snapshotDeliveryTargets(
           await tx
             .update(outboxEvents)
             .set({ status: 'DISPATCHED', processedAt: new Date(), lastError: null })
-            .where(
-              and(eq(outboxEvents.id, event.id), eq(outboxEvents.status, 'ENQUEUED')),
-            );
+            .where(eq(outboxEvents.id, event.id));
           return [];
         }
 
@@ -118,15 +120,20 @@ export async function snapshotDeliveryTargets(
           .onConflictDoNothing();
       }
 
-      const pending = await tx
-        .select({ endpointId: webhookDeliveryTargets.endpointId })
+      const targets = await tx
+        .select({
+          endpointId: webhookDeliveryTargets.endpointId,
+          status: webhookDeliveryTargets.status,
+        })
         .from(webhookDeliveryTargets)
-        .where(
-          and(
-            eq(webhookDeliveryTargets.outboxEventId, event.id),
-            eq(webhookDeliveryTargets.status, 'PENDING'),
-          ),
-        );
+        .where(eq(webhookDeliveryTargets.outboxEventId, event.id));
+
+      const pending = targets.filter((target) => target.status === 'PENDING');
+      if (pending.length === 0) {
+        // Crash recovery: target outcomes committed but outbox finalization did not run.
+        await finalizeOutboxEventInTx(tx, event.id, new Date());
+        return [];
+      }
 
       return pending.map((target) => target.endpointId);
     },

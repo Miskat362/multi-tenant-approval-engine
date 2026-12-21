@@ -19,7 +19,7 @@ flowchart LR
 - **`packages/shared`**: Pure TypeScript only (zero DB/IO dependencies). Houses the `PERMISSIONS` catalog, Zod request/response DTOs, state machine transition definitions, and the deterministic approval rule evaluator.
 - **`packages/db`**: Drizzle schema, SQL migrations, dual Postgres pools (`app_migrator` for migrations/seeds; `app_runtime` for API/worker runtime), `withTenantTx(tenantId, fn)`, and canonical SHA-256 audit hash utilities.
 - **`apps/api`**: Fastify HTTP server handling auth, JWT/cookie sessions, centralized RBAC guards, domain endpoints, and `/audit/verify`.
-- **`apps/worker`**: Outbox poller with 2-minute lease reclaim, per-endpoint BullMQ fan-out, signed tenant webhook delivery with status-aware retries (`Retry-After` honored), and idempotency keys.
+- **`apps/worker`**: Outbox poller with 5-minute lease reclaim (worst-case retry time: 5 x 10s timeout + 62s backoff + 60s capped Retry-After = 172s), per-endpoint BullMQ fan-out, signed tenant webhook delivery with status-aware retries (`Retry-After` honored), and idempotency keys.
 - **`apps/web`**: Next.js App Router UI consuming `/api/v1/*` with a 1-click demo tenant/persona switcher.
 
 ---
@@ -77,7 +77,7 @@ Using `NULLIF(..., '')::uuid` ensures that if `app.current_tenant_id` is unset o
 
 ### 2.5 Cross-Tenant Functions (`SECURITY DEFINER`)
 Two narrow `SECURITY DEFINER` functions owned by `app_migrator` (with `SET search_path = public` and `EXECUTE` granted only to `app_runtime`) handle the only two legitimate cross-tenant operations without giving `app_runtime` `BYPASSRLS`:
-1. `claim_pending_outbox_events(batch_size INT DEFAULT 50, lease_ms INT DEFAULT 120000)` — atomically claims due `PENDING` outbox rows and stale `ENQUEUED` rows whose `claimed_at` is older than `lease_ms`, using `FOR UPDATE SKIP LOCKED`, marks them `ENQUEUED` with `claimed_at = NOW()`, and returns them to `apps/worker`; webhook endpoint snapshotting, target finalization, and `webhook_deliveries` inserts still run inside `withTenantTx(event.tenant_id)`.
+1. `claim_pending_outbox_events(batch_size INT DEFAULT 50, lease_ms INT DEFAULT 300000)` — atomically claims due `PENDING` outbox rows and stale `ENQUEUED` rows whose `claimed_at` is older than `lease_ms` (default 5-minute lease), using `FOR UPDATE SKIP LOCKED`, marks them `ENQUEUED` with `claimed_at = NOW()`, and returns them to `apps/worker`; webhook endpoint snapshotting, target finalization, and `webhook_deliveries` inserts still run inside `withTenantTx(event.tenant_id)`.
 2. `get_user_tenants(p_user_id UUID)` — returns only the authenticated caller's own `(tenant_id, organization_name, role_id, role_name, department, status)` rows for `/auth/login`, `/auth/me`, and `/auth/switch-tenant`.
 
 ---
@@ -210,12 +210,13 @@ Every state change, role/permission change, policy edit, or webhook config mutat
 
 1. **Outbox Insert:** State transitions insert an `outbox_events` row with `idempotency_key = "${entityType}:${entityId}:${eventType}:v${version}"` in the same ACID transaction as the state change.
 2. **Leased Relay Poller (`apps/worker`):**
-   - Calls `claim_pending_outbox_events(batch_size, lease_ms)` every `OUTBOX_POLL_INTERVAL_MS` (default `1000ms`) with `OUTBOX_LEASE_MS` (default `120000ms`). It claims due `PENDING` events and stale `ENQUEUED` events whose lease expired, using `FOR UPDATE SKIP LOCKED` so concurrent pollers never claim the same row.
+   - Calls `claim_pending_outbox_events(batch_size, lease_ms)` every `OUTBOX_POLL_INTERVAL_MS` (default `1000ms`) with `OUTBOX_LEASE_MS` (default `300000ms` = 5 minutes; worst-case retry time is `5 attempts x 10s timeout + 62s backoff + 60s capped Retry-After = 172s`). It claims due `PENDING` events and stale `ENQUEUED` events whose lease expired, using `FOR UPDATE SKIP LOCKED` so concurrent pollers never claim the same row.
    - Snapshots the active subscribed endpoint set into `webhook_delivery_targets` inside `withTenantTx(event.tenant_id)` (idempotent via unique `(tenant_id, outbox_event_id, endpoint_id)`). Target rows are the smallest durable record of the fan-out snapshot and per-endpoint final state; zero subscribed endpoints marks the outbox row `DISPATCHED` immediately.
-   - Enqueues one BullMQ job per `(event, endpoint)` with deterministic `jobId = ${event.id}:${endpoint.id}` (with a BullMQ-compatible suffix fallback when the ID exceeds BullMQ's colon rules), preventing duplicate enqueues across lease reclaims.
+   - On every claim/re-claim, enqueues BullMQ jobs only for targets whose status is still `PENDING`, so `SUCCEEDED`/`FAILED` endpoints are never re-enqueued even if their completed BullMQ job was removed from Redis. If all snapshotted targets are already final, the outbox row is finalized on re-claim without any HTTP call.
+   - Uses a single deterministic BullMQ-safe job id per `(event, endpoint)`: `jobId = ${event.id}_${endpoint.id}`.
 3. **BullMQ Consumer (`webhook-dispatch`):**
-   - Loads the target and its endpoint via `withTenantTx`; final-state targets are skipped so a successful endpoint is never re-delivered when another endpoint fails.
+   - Re-reads the target row (and its endpoint) inside `withTenantTx` before sending; exits without an HTTP call if the target is no longer `PENDING`, preventing duplicate in-flight jobs from re-delivering. Final-state targets are skipped so a successful endpoint is never re-delivered when another endpoint fails.
    - Signs body with `X-Webhook-Signature: t=${unixTs},v1=${hmacSha256(secret, "${unixTs}.${rawBody}")}` and sends `X-Idempotency-Key: ${event.idempotency_key}`.
    - Retries network errors, timeouts, `408`, `429` (honoring `Retry-After`, capped at `60s`), and `>= 500` up to 5 attempts with exponential backoff (`2s, 4s, 8s, 16s, 32s`); other `4xx` fail immediately.
    - Logs every attempt in `webhook_deliveries` (`attempt`, `http_status`, truncated `response_body` max 2 KB, `error_message`) and records the per-endpoint target outcome.
-4. **Finalization:** Inside `withTenantTx`, the worker records the target outcome, locks the `outbox_events` row `FOR UPDATE`, and inspects all snapshotted targets. The event becomes `DISPATCHED` only when all targets succeeded, or `FAILED` once every target is final and at least one failed. Re-running finalization is idempotent.
+4. **Finalization:** Inside a single `withTenantTx`, the worker locks the `outbox_events` row `FOR UPDATE` first, updates the target outcome, and inspects all snapshotted targets. The event becomes `DISPATCHED` only when all targets succeeded, or `FAILED` once every target is final and at least one failed. Re-running finalization is idempotent.
