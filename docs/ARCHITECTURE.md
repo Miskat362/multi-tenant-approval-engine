@@ -7,17 +7,19 @@ flowchart LR
     Web["apps/web (Next.js)"] -->|HTTP + Cookie/Bearer JWT| API["apps/api (Fastify)"]
     API -->|withTenantTx via app_runtime| PG[("PostgreSQL 16\n(FORCE RLS)")]
     API -.->|Same DB Tx| Outbox[("outbox_events")]
-    Worker["apps/worker (BullMQ)"] -->|SECURITY DEFINER claim| Outbox
-    Worker <-->|Queues & Retries| Redis[("Redis 7")]
+    Worker["apps/worker (BullMQ)"] -->|SECURITY DEFINER leased claim| Outbox
+    Worker <-->|Per-endpoint jobs & retries| Redis[("Redis 7")]
     Worker -->|HMAC-SHA256 POST| Webhook["Tenant Webhook Endpoints"]
-    Worker -->|withTenantTx| Deliveries[("webhook_deliveries")]
+    Worker -->|withTenantTx snapshot/finalize| Targets[("webhook_delivery_targets")]
+    Worker -->|withTenantTx attempt logs| Deliveries[("webhook_deliveries")]
+    Targets -.->|composite tenant FKs| Outbox
 ```
 
 ### Package Responsibilities
 - **`packages/shared`**: Pure TypeScript only (zero DB/IO dependencies). Houses the `PERMISSIONS` catalog, Zod request/response DTOs, state machine transition definitions, and the deterministic approval rule evaluator.
 - **`packages/db`**: Drizzle schema, SQL migrations, dual Postgres pools (`app_migrator` for migrations/seeds; `app_runtime` for API/worker runtime), `withTenantTx(tenantId, fn)`, and canonical SHA-256 audit hash utilities.
 - **`apps/api`**: Fastify HTTP server handling auth, JWT/cookie sessions, centralized RBAC guards, domain endpoints, and `/audit/verify`.
-- **`apps/worker`**: Outbox poller + BullMQ worker dispatching signed tenant webhooks with exponential backoff and idempotency keys.
+- **`apps/worker`**: Outbox poller with 5-minute lease reclaim (worst-case retry time: 5 x 10s timeout + 62s backoff + 60s capped Retry-After = 172s), per-endpoint BullMQ fan-out, signed tenant webhook delivery with status-aware retries (`Retry-After` honored), and idempotency keys.
 - **`apps/web`**: Next.js App Router UI consuming `/api/v1/*` with a 1-click demo tenant/persona switcher.
 
 ---
@@ -27,7 +29,7 @@ flowchart LR
 ### 2.1 Database Role Separation
 PostgreSQL `SUPERUSER` and `BYPASSRLS` roles bypass Row-Level Security even when `FORCE ROW LEVEL SECURITY` is enabled. Therefore, the database uses two distinct roles:
 1. **`app_migrator`** (Table Owner): Used exclusively by `drizzle-kit` migrations and seed scripts.
-2. **`app_runtime`** (`NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE`): Used by `apps/api` and `apps/worker` at runtime. Granted `SELECT, INSERT, UPDATE, DELETE` on domain tables, **except `audit_logs`**, where only `SELECT, INSERT` are granted (`UPDATE`, `DELETE`, `TRUNCATE` are explicitly revoked).
+2. **`app_runtime`** (`NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE`): Used by `apps/api` and `apps/worker` at runtime. Granted `SELECT, INSERT, UPDATE, DELETE` on domain tables, **except `audit_logs`**, where only `SELECT, INSERT` are granted (`UPDATE`, `DELETE`, `TRUNCATE` are explicitly revoked), and **`webhook_delivery_targets`**, where only `SELECT, INSERT, UPDATE` are granted (no `DELETE`).
 
 ### 2.2 Global vs. Tenant-Scoped Tables
 - **Global (outside tenant RLS):**
@@ -45,6 +47,7 @@ PostgreSQL `SUPERUSER` and `BYPASSRLS` roles bypass Row-Level Security even when
   - `outbox_events`
   - `webhook_endpoints`
   - `webhook_deliveries`
+  - `webhook_delivery_targets`
 
 ### 2.3 Transaction-Scoped Context (`withTenantTx`)
 All tenant-scoped reads and writes must execute through `withTenantTx(tenantId, callback)` on the `app_runtime` pool:
@@ -74,7 +77,7 @@ Using `NULLIF(..., '')::uuid` ensures that if `app.current_tenant_id` is unset o
 
 ### 2.5 Cross-Tenant Functions (`SECURITY DEFINER`)
 Two narrow `SECURITY DEFINER` functions owned by `app_migrator` (with `SET search_path = public` and `EXECUTE` granted only to `app_runtime`) handle the only two legitimate cross-tenant operations without giving `app_runtime` `BYPASSRLS`:
-1. `claim_pending_outbox_events(batch_size INT)` — atomically claims due `PENDING` outbox rows using `FOR UPDATE SKIP LOCKED`, marks them `ENQUEUED`, and returns them to `apps/worker`; webhook endpoint lookup and `webhook_deliveries` inserts still run inside `withTenantTx(event.tenant_id)`.
+1. `claim_pending_outbox_events(batch_size INT DEFAULT 50, lease_ms INT DEFAULT 300000)` — atomically claims due `PENDING` outbox rows and stale `ENQUEUED` rows whose `claimed_at` is older than `lease_ms` (default 5-minute lease), using `FOR UPDATE SKIP LOCKED`, marks them `ENQUEUED` with `claimed_at = NOW()`, and returns them to `apps/worker`; webhook endpoint snapshotting, target finalization, and `webhook_deliveries` inserts still run inside `withTenantTx(event.tenant_id)`.
 2. `get_user_tenants(p_user_id UUID)` — returns only the authenticated caller's own `(tenant_id, organization_name, role_id, role_name, department, status)` rows for `/auth/login`, `/auth/me`, and `/auth/switch-tenant`.
 
 ---
@@ -109,11 +112,15 @@ Two narrow `SECURITY DEFINER` functions owned by `app_migrator` (with `SET searc
   - Unique: `(tenant_id, seq)`, FORCE RLS tenant isolation, `app_runtime` `SELECT, INSERT` only
 
 ### Transactional Outbox & Webhooks (Tenant-Scoped)
-- **`outbox_events`**: `id (uuid PK)`, `tenant_id (uuid)`, `aggregate_type (text)`, `aggregate_id (uuid)`, `event_type (text)`, `payload_json (jsonb)`, `idempotency_key (text)`, `status (text: 'PENDING' | 'ENQUEUED' | 'DISPATCHED' | 'FAILED')`, `attempts (int DEFAULT 0)`, `next_attempt_at (timestamptz)`, `last_error (text NULL)`, `created_at (timestamptz)`, `processed_at (timestamptz NULL)`
+- **`outbox_events`**: `id (uuid PK)`, `tenant_id (uuid)`, `aggregate_type (text)`, `aggregate_id (uuid)`, `event_type (text)`, `payload_json (jsonb)`, `idempotency_key (text)`, `status (text: 'PENDING' | 'ENQUEUED' | 'DISPATCHED' | 'FAILED')`, `attempts (int DEFAULT 0)`, `next_attempt_at (timestamptz)`, `claimed_at (timestamptz NULL)`, `last_error (text NULL)`, `created_at (timestamptz)`, `processed_at (timestamptz NULL)`
   - Unique: `(tenant_id, idempotency_key)`
-  - Index: `(status, next_attempt_at)` for relay polling
+  - Indexes: `(status, next_attempt_at)` for relay polling; `(status, claimed_at)` for lease reclaim
 - **`webhook_endpoints`**: `id (uuid PK)`, `tenant_id (uuid)`, `url (text)`, `secret (text)`, `subscribed_events (text[])`, `is_active (boolean)`, `created_at (timestamptz)`
-- **`webhook_deliveries`**: `id (uuid PK)`, `tenant_id (uuid)`, `outbox_event_id (uuid FK -> outbox_events)`, `endpoint_id (uuid FK -> webhook_endpoints)`, `idempotency_key (text)`, `attempt (int)`, `http_status (int NULL)`, `response_body (text NULL)`, `error_message (text NULL)`, `delivered_at (timestamptz)`
+- **`webhook_delivery_targets`**: `id (uuid PK)`, `tenant_id (uuid)`, `outbox_event_id (uuid)`, `endpoint_id (uuid)`, `status (text: 'PENDING' | 'SUCCEEDED' | 'FAILED')`, `last_error (text NULL)`, `created_at (timestamptz)`, `updated_at (timestamptz)`
+  - Unique: `(tenant_id, outbox_event_id, endpoint_id)` — idempotent fan-out snapshot
+  - Composite tenant FKs: `(tenant_id, outbox_event_id) -> outbox_events`, `(tenant_id, endpoint_id) -> webhook_endpoints`
+  - Permissions on `app_runtime`: `SELECT, INSERT, UPDATE` only
+- **`webhook_deliveries`**: `id (uuid PK)`, `tenant_id (uuid)`, `outbox_event_id (uuid FK -> outbox_events)`, `endpoint_id (uuid FK -> webhook_endpoints)`, `idempotency_key (text)`, `attempt (int)`, `http_status (int NULL)`, `response_body (text NULL, truncated to 2 KB)`, `error_message (text NULL)`, `delivered_at (timestamptz)`
 
 ---
 
@@ -202,9 +209,14 @@ Every state change, role/permission change, policy edit, or webhook config mutat
 ## 7. Transactional Outbox & BullMQ Webhook Delivery
 
 1. **Outbox Insert:** State transitions insert an `outbox_events` row with `idempotency_key = "${entityType}:${entityId}:${eventType}:v${version}"` in the same ACID transaction as the state change.
-2. **Relay Poller (`apps/worker`):** Polls `claim_pending_outbox_events(50)` every 1000ms and enqueues BullMQ jobs (`jobId: event.id`, preventing duplicate enqueues).
+2. **Leased Relay Poller (`apps/worker`):**
+   - Calls `claim_pending_outbox_events(batch_size, lease_ms)` every `OUTBOX_POLL_INTERVAL_MS` (default `1000ms`) with `OUTBOX_LEASE_MS` (default `300000ms` = 5 minutes; worst-case retry time is `5 attempts x 10s timeout + 62s backoff + 60s capped Retry-After = 172s`). It claims due `PENDING` events and stale `ENQUEUED` events whose lease expired, using `FOR UPDATE SKIP LOCKED` so concurrent pollers never claim the same row.
+   - Snapshots the active subscribed endpoint set into `webhook_delivery_targets` inside `withTenantTx(event.tenant_id)` (idempotent via unique `(tenant_id, outbox_event_id, endpoint_id)`). Target rows are the smallest durable record of the fan-out snapshot and per-endpoint final state; zero subscribed endpoints marks the outbox row `DISPATCHED` immediately.
+   - On every claim/re-claim, enqueues BullMQ jobs only for targets whose status is still `PENDING`, so `SUCCEEDED`/`FAILED` endpoints are never re-enqueued even if their completed BullMQ job was removed from Redis. If all snapshotted targets are already final, the outbox row is finalized on re-claim without any HTTP call.
+   - Uses a single deterministic BullMQ-safe job id per `(event, endpoint)`: `jobId = ${event.id}_${endpoint.id}`.
 3. **BullMQ Consumer (`webhook-dispatch`):**
-   - Loads active `webhook_endpoints` subscribed to `event.event_type` via `withTenantTx(event.tenant_id)`.
+   - Re-reads the target row (and its endpoint) inside `withTenantTx` before sending; exits without an HTTP call if the target is no longer `PENDING`, preventing duplicate in-flight jobs from re-delivering. Final-state targets are skipped so a successful endpoint is never re-delivered when another endpoint fails.
    - Signs body with `X-Webhook-Signature: t=${unixTs},v1=${hmacSha256(secret, "${unixTs}.${rawBody}")}` and sends `X-Idempotency-Key: ${event.idempotency_key}`.
-   - Retries transient failures (`>= 500` or network errors) up to 5 attempts with exponential backoff (`2s, 4s, 8s, 16s, 32s`).
-   - Logs each attempt in `webhook_deliveries` and marks `outbox_events.status = 'DISPATCHED'` (or `'FAILED'` after max retries).
+   - Retries network errors, timeouts, `408`, `429` (honoring `Retry-After`, capped at `60s`), and `>= 500` up to 5 attempts with exponential backoff (`2s, 4s, 8s, 16s, 32s`); other `4xx` fail immediately.
+   - Logs every attempt in `webhook_deliveries` (`attempt`, `http_status`, truncated `response_body` max 2 KB, `error_message`) and records the per-endpoint target outcome.
+4. **Finalization:** Inside a single `withTenantTx`, the worker locks the `outbox_events` row `FOR UPDATE` first, updates the target outcome, and inspects all snapshotted targets. The event becomes `DISPATCHED` only when all targets succeeded, or `FAILED` once every target is final and at least one failed. Re-running finalization is idempotent.
