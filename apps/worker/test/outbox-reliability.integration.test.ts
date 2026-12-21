@@ -302,8 +302,13 @@ describe.skipIf(!hasIntegration)('Outbox reliability with local HTTP, Postgres, 
     const staleEnqueued = await createOutboxEvent(tenantId);
     await migrator.db
       .update(outboxEvents)
-      .set({ status: 'ENQUEUED', claimedAt: new Date(Date.now() - 3 * 60_000) })
+      .set({ status: 'ENQUEUED', claimedAt: new Date(Date.now() - 6 * 60_000) })
       .where(eq(outboxEvents.id, staleEnqueued.id));
+    const recentEnqueued = await createOutboxEvent(tenantId);
+    await migrator.db
+      .update(outboxEvents)
+      .set({ status: 'ENQUEUED', claimedAt: new Date(Date.now() - 3 * 60_000) })
+      .where(eq(outboxEvents.id, recentEnqueued.id));
     const shortLease = await createOutboxEvent(tenantId);
     await migrator.db
       .update(outboxEvents)
@@ -318,6 +323,7 @@ describe.skipIf(!hasIntegration)('Outbox reliability with local HTTP, Postgres, 
     expect(defaultIds).toContain(staleEnqueued.id);
     expect(defaultIds).not.toContain(future.id);
     expect(defaultIds).not.toContain(freshEnqueued.id);
+    expect(defaultIds).not.toContain(recentEnqueued.id);
     expect(defaultIds).not.toContain(shortLease.id);
     expect(defaultResult.rows.find((row) => row.id === due.id)?.claimed_at).toBeTruthy();
 
@@ -483,11 +489,10 @@ describe.skipIf(!hasIntegration)('Outbox reliability with local HTTP, Postgres, 
     expect(row?.status).toBe('DISPATCHED');
     expect(row?.processedAt).toBeTruthy();
     expect(await getTargets(event.id)).toEqual([]);
-    expect(await rig.queue.getJobCounts('waiting', 'delayed', 'active')).toEqual({
-      waiting: 0,
-      delayed: 0,
-      active: 0,
-    });
+    const jobCounts = await rig.queue.getJobCounts('waiting', 'delayed', 'active');
+    expect(jobCounts.waiting).toBe(0);
+    expect(jobCounts.delayed).toBe(0);
+    expect(jobCounts.active).toBe(0);
   });
 
   it('does not re-deliver a succeeded endpoint when a stale lease is re-claimed while another endpoint retries', async () => {
@@ -723,11 +728,10 @@ describe.skipIf(!hasIntegration)('Outbox reliability with local HTTP, Postgres, 
     expect(failedRow?.lastError).toContain('HTTP 400');
 
     expect(server.requests).toHaveLength(0);
-    expect(await rig.queue.getJobCounts('waiting', 'delayed', 'active')).toEqual({
-      waiting: 0,
-      delayed: 0,
-      active: 0,
-    });
+    const jobCounts = await rig.queue.getJobCounts('waiting', 'delayed', 'active');
+    expect(jobCounts.waiting).toBe(0);
+    expect(jobCounts.delayed).toBe(0);
+    expect(jobCounts.active).toBe(0);
   });
 
   it('never double-delivers when two pollers and two workers run concurrently', async () => {
