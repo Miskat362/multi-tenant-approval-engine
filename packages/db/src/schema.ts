@@ -274,6 +274,7 @@ export const outboxEvents = pgTable(
       .default('PENDING'),
     attempts: integer('attempts').notNull().default(0),
     nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).defaultNow().notNull(),
+    claimedAt: timestamp('claimed_at', { withTimezone: true }),
     lastError: text('last_error'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     processedAt: timestamp('processed_at', { withTimezone: true }),
@@ -282,6 +283,7 @@ export const outboxEvents = pgTable(
     unique('outbox_events_tenant_id_id_key').on(table.tenantId, table.id),
     uniqueIndex('outbox_events_tenant_idem_uidx').on(table.tenantId, table.idempotencyKey),
     index('outbox_events_relay_idx').on(table.status, table.nextAttemptAt),
+    index('outbox_events_lease_idx').on(table.status, table.claimedAt),
   ],
 );
 
@@ -327,6 +329,46 @@ export const webhookDeliveries = pgTable(
       .onDelete('cascade'),
     foreignKey({
       name: 'webhook_deliveries_tenant_endpoint_fk',
+      columns: [table.tenantId, table.endpointId],
+      foreignColumns: [webhookEndpoints.tenantId, webhookEndpoints.id],
+    })
+      .onUpdate('no action')
+      .onDelete('cascade'),
+  ],
+);
+
+export const webhookDeliveryTargets = pgTable(
+  'webhook_delivery_targets',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    outboxEventId: uuid('outbox_event_id').notNull(),
+    endpointId: uuid('endpoint_id').notNull(),
+    status: text('status')
+      .$type<'PENDING' | 'SUCCEEDED' | 'FAILED'>()
+      .notNull()
+      .default('PENDING'),
+    lastError: text('last_error'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('webhook_delivery_targets_tenant_event_endpoint_uidx').on(
+      table.tenantId,
+      table.outboxEventId,
+      table.endpointId,
+    ),
+    foreignKey({
+      name: 'webhook_delivery_targets_tenant_outbox_fk',
+      columns: [table.tenantId, table.outboxEventId],
+      foreignColumns: [outboxEvents.tenantId, outboxEvents.id],
+    })
+      .onUpdate('no action')
+      .onDelete('cascade'),
+    foreignKey({
+      name: 'webhook_delivery_targets_tenant_endpoint_fk',
       columns: [table.tenantId, table.endpointId],
       foreignColumns: [webhookEndpoints.tenantId, webhookEndpoints.id],
     })
