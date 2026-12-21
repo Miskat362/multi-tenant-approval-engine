@@ -4,7 +4,9 @@ import { closeAllDbPools, runAuditCheckpointJob } from '@approval-engine/db';
 import { loadWorkerEnv } from './env';
 import { pollAndEnqueueOutbox } from './outbox-poller';
 import {
+  WEBHOOK_MAX_ATTEMPTS,
   WEBHOOK_QUEUE_NAME,
+  createWebhookBackoffStrategy,
   dispatchWebhookJob,
   type WebhookJobPayload,
 } from './webhook-worker';
@@ -22,10 +24,16 @@ async function start(): Promise<void> {
       await dispatchWebhookJob({
         ...job.data,
         attempt: job.attemptsMade + 1,
-        maxAttempts: job.opts.attempts ?? 5,
+        maxAttempts: job.opts.attempts ?? WEBHOOK_MAX_ATTEMPTS,
       });
     },
-    { connection, concurrency: 5 },
+    {
+      connection,
+      concurrency: 5,
+      settings: {
+        backoffStrategy: createWebhookBackoffStrategy(),
+      },
+    },
   );
 
   worker.on('failed', (job, err) => {
@@ -36,7 +44,7 @@ async function start(): Promise<void> {
   const timer = setInterval(() => {
     if (polling) return;
     polling = true;
-    pollAndEnqueueOutbox(queue, env.batchSize)
+    pollAndEnqueueOutbox(queue, env.batchSize, { leaseMs: env.outboxLeaseMs })
       .catch((err) => console.error('Outbox poller error:', err))
       .finally(() => {
         polling = false;
