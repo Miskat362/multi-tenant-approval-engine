@@ -9,6 +9,7 @@ const originalKey = process.env.AUDIT_CHECKPOINT_KEY;
 const originalWebhookKey = process.env.WEBHOOK_SECRET_KEY;
 const originalWebhookAllowPrivate = process.env.WEBHOOK_ALLOW_PRIVATE;
 const originalNodeEnv = process.env.NODE_ENV;
+const originalJwtSecret = process.env.JWT_SECRET;
 
 afterEach(() => {
   if (originalKey === undefined) {
@@ -30,6 +31,11 @@ afterEach(() => {
     delete process.env.NODE_ENV;
   } else {
     process.env.NODE_ENV = originalNodeEnv;
+  }
+  if (originalJwtSecret === undefined) {
+    delete process.env.JWT_SECRET;
+  } else {
+    process.env.JWT_SECRET = originalJwtSecret;
   }
 });
 
@@ -75,6 +81,7 @@ describe('loadEnv webhook config', () => {
   it('refuses to start in production when WEBHOOK_ALLOW_PRIVATE is true', () => {
     process.env.AUDIT_CHECKPOINT_KEY = 'k'.repeat(32);
     process.env.WEBHOOK_SECRET_KEY = TEST_WEBHOOK_SECRET_KEY;
+    process.env.JWT_SECRET = 'production-jwt-secret-at-least-32-characters';
     process.env.NODE_ENV = 'production';
     process.env.WEBHOOK_ALLOW_PRIVATE = 'true';
 

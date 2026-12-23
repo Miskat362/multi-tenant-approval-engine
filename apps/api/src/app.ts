@@ -18,23 +18,30 @@ import { registerWebhooksRoutes } from './routes/webhooks';
 export interface AppDeps {
   jwtSecret?: string;
   auditCheckpointKey?: string;
+  webhookSecretKey?: string;
   corsOrigin?: string;
   isProduction?: boolean;
   db?: DbInstance;
   getUserTenantsFn?: (userId: string) => Promise<UserTenantSummary[]>;
   loadTenantContextFn?: LoadTenantContextFn;
   skipDbStartupCheck?: boolean;
+  loggerStream?: { write(msg: string): void };
 }
 
 export async function buildApp(deps: AppDeps = {}): Promise<FastifyInstance> {
   const env = loadEnv();
   const jwtSecret = deps.jwtSecret ?? env.jwtSecret;
   const auditCheckpointKey = deps.auditCheckpointKey ?? env.auditCheckpointKey;
+  const webhookSecretKey = deps.webhookSecretKey ?? env.webhookSecretKey;
   const corsOrigin = deps.corsOrigin ?? env.corsOrigin;
   const isProduction = deps.isProduction ?? env.isProduction;
 
   const app = Fastify({
-    logger: deps.skipDbStartupCheck ? false : true,
+    logger: deps.loggerStream
+      ? { level: 'info', stream: deps.loggerStream }
+      : deps.skipDbStartupCheck
+        ? false
+        : true,
   });
 
   await app.register(cookie);
@@ -135,6 +142,7 @@ export async function buildApp(deps: AppDeps = {}): Promise<FastifyInstance> {
 
   await registerWebhooksRoutes(app, {
     jwtSecret,
+    webhookSecretKey,
     db: deps.db,
     loadTenantContextFn: deps.loadTenantContextFn,
   });

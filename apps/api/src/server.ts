@@ -6,6 +6,7 @@ async function start(): Promise<void> {
   const env = loadEnv();
   const app = await buildApp({
     jwtSecret: env.jwtSecret,
+    webhookSecretKey: env.webhookSecretKey,
     corsOrigin: env.corsOrigin,
     isProduction: env.isProduction,
   });
