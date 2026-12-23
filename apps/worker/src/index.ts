@@ -21,11 +21,17 @@ async function start(): Promise<void> {
   const worker = new Worker<WebhookJobPayload>(
     WEBHOOK_QUEUE_NAME,
     async (job) => {
-      await dispatchWebhookJob({
-        ...job.data,
-        attempt: job.attemptsMade + 1,
-        maxAttempts: job.opts.attempts ?? WEBHOOK_MAX_ATTEMPTS,
-      });
+      await dispatchWebhookJob(
+        {
+          ...job.data,
+          attempt: job.attemptsMade + 1,
+          maxAttempts: job.opts.attempts ?? WEBHOOK_MAX_ATTEMPTS,
+        },
+        {
+          allowPrivate: env.webhookAllowPrivate,
+          secretKey: env.webhookSecretKey,
+        },
+      );
     },
     {
       connection,
