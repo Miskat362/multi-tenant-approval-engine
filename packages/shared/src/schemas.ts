@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { PERMISSIONS } from './permissions';
 import { REQUEST_TYPES } from './state-machine';
+import { getWebhookUrlValidationError } from './webhook-url';
 
 export const PermissionSchema = z.enum(PERMISSIONS);
 export const RequestTypeSchema = z.enum(REQUEST_TYPES);
@@ -134,14 +135,18 @@ export const DecideStepSchema = z.object({
 });
 
 // Webhooks
+export const WebhookEndpointUrlSchema = z
+  .string()
+  .trim()
+  .min(1, 'Webhook URL is required')
+  .superRefine((value, ctx) => {
+    const message = getWebhookUrlValidationError(value);
+    if (message) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+    }
+  });
+
 export const CreateWebhookEndpointSchema = z.object({
-  url: z
-    .string()
-    .trim()
-    .url()
-    .refine((u) => u.startsWith('https://') || u.startsWith('http://'), {
-      message: 'Webhook URL must use http or https',
-    }),
+  url: WebhookEndpointUrlSchema,
   subscribedEvents: z.array(WebhookEventTypeSchema).min(1),
-  secret: z.string().min(16).max(128).optional(),
 });
