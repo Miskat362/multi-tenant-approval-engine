@@ -8,7 +8,7 @@ import {
   webhookEndpoints,
 } from '@approval-engine/db';
 import { CreateWebhookEndpointSchema, REDACTED_WEBHOOK_SECRET } from '@approval-engine/shared';
-import { encryptWebhookSecret } from '@approval-engine/shared/webhook-secret';
+import { encryptWebhookSecret } from '@approval-engine/shared/server';
 import { AppError } from '../lib/errors';
 import { makeAuthenticateHook } from '../plugins/auth';
 import { makeTenantExecutor } from '../plugins/rbac';

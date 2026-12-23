@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { encryptWebhookSecret } from '@approval-engine/shared/webhook-secret';
+import { encryptWebhookSecret } from '@approval-engine/shared/server';
 import { WebhookDeliveryError } from '../src/retry-policy';
 import { verifyWebhookSignature } from '../src/signing';
 import {

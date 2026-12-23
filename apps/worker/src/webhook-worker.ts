@@ -20,7 +20,7 @@ import {
   type DbTransaction,
 } from '@approval-engine/db';
 import { getWebhookUrlValidationError, isIpLiteral, isPublicIp } from '@approval-engine/shared';
-import { decryptWebhookSecret } from '@approval-engine/shared/webhook-secret';
+import { decryptWebhookSecret } from '@approval-engine/shared/server';
 import {
   WebhookDeliveryError,
   isRetryableHttpStatus,

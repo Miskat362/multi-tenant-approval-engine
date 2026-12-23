@@ -17,7 +17,7 @@ import {
   withTenantTx,
   type DbClientHandle,
 } from '@approval-engine/db';
-import { encryptWebhookSecret } from '@approval-engine/shared/webhook-secret';
+import { encryptWebhookSecret } from '@approval-engine/shared/server';
 import { pollAndEnqueueOutbox, webhookJobId } from '../src/outbox-poller';
 import {
   WEBHOOK_MAX_ATTEMPTS,

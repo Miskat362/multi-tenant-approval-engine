@@ -4,7 +4,7 @@ import { createServer as createHttpsServer } from 'node:https';
 import type { AddressInfo, LookupFunction } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 import type { LookupAddress, LookupOptions } from 'node:dns';
-import { encryptWebhookSecret } from '@approval-engine/shared/webhook-secret';
+import { encryptWebhookSecret } from '@approval-engine/shared/server';
 import {
   createPinnedLookup,
   dispatchWebhookJob,

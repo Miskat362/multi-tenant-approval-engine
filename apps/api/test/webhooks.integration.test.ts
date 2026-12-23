@@ -14,7 +14,7 @@ import {
   type DbClientHandle,
 } from '@approval-engine/db';
 import { REDACTED_WEBHOOK_SECRET } from '@approval-engine/shared';
-import { decryptWebhookSecret } from '@approval-engine/shared/webhook-secret';
+import { decryptWebhookSecret } from '@approval-engine/shared/server';
 import { buildApp } from '../src/app';
 import { signAccessToken } from '../src/lib/auth';
 

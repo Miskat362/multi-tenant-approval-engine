@@ -23,4 +23,37 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    files: ['apps/web/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@approval-engine/shared/server', '@approval-engine/shared/server/*'],
+              message: 'Browser code must not import Node-only @approval-engine/shared/server modules',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['packages/shared/src/**/*.ts'],
+    ignores: ['packages/shared/src/webhook-secret.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['node:*'],
+              message: 'Node-only shared helpers must live behind @approval-engine/shared/server',
+            },
+          ],
+        },
+      ],
+    },
+  },
 );

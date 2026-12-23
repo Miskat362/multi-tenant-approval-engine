@@ -1,4 +1,4 @@
-import { parseWebhookSecretKey } from '@approval-engine/shared/webhook-secret';
+import { parseWebhookSecretKey } from '@approval-engine/shared/server';
 
 export interface WorkerEnv {
   redisUrl: string;
