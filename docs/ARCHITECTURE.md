@@ -16,7 +16,7 @@ flowchart LR
 ```
 
 ### Package Responsibilities
-- **`packages/shared`**: Pure TypeScript only (zero DB/IO dependencies). Houses the `PERMISSIONS` catalog, Zod request/response DTOs, state machine transition definitions, and the deterministic approval rule evaluator.
+- **`packages/shared`**: Browser-safe TypeScript main entry (`@approval-engine/shared`, zero `node:*` imports) housing the `PERMISSIONS` catalog, Zod request/response DTOs, state machine transition definitions, deterministic approval rule evaluator, and webhook URL/IP validation. Node-only cryptographic secret helpers are isolated behind the `@approval-engine/shared/server` subpath, which `apps/web` must not import (enforced by ESLint).
 - **`packages/db`**: Drizzle schema, SQL migrations, dual Postgres pools (`app_migrator` for migrations/seeds; `app_runtime` for API/worker runtime), `withTenantTx(tenantId, fn)`, and canonical SHA-256 audit hash utilities.
 - **`apps/api`**: Fastify HTTP server handling auth, JWT/cookie sessions, centralized RBAC guards, domain endpoints, and `/audit/verify`.
 - **`apps/worker`**: Outbox poller with 5-minute lease reclaim (worst-case retry time: 5 x 5s timeout + 4 retries x 60s capped Retry-After = 265s, with at most 30s fixed backoff, leaving a 35s margin), per-endpoint BullMQ fan-out, SSRF-safe signed tenant webhook delivery with status-aware retries (`Retry-After` honored), secret decryption right before signing, and idempotency keys.
