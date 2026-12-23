@@ -246,6 +246,8 @@ export interface DispatchJobDeps {
   allowPrivate?: boolean;
   timeoutMs?: number;
   now?: () => number;
+  /** Test-only: additional trusted CA certificates for local TLS fixtures. */
+  ca?: string | Buffer;
 }
 
 const defaultResolveHostname: ResolveHostnameFn = (hostname) =>
@@ -263,7 +265,7 @@ function stripIpv6Brackets(hostname: string): string {
     : hostname;
 }
 
-function createPinnedLookup(addresses: ResolvedAddress[]): LookupFunction {
+export function createPinnedLookup(addresses: ResolvedAddress[]): LookupFunction {
   return (hostname, options, callback) => {
     void hostname;
     const requestedFamily =
@@ -278,7 +280,7 @@ function createPinnedLookup(addresses: ResolvedAddress[]): LookupFunction {
         : addresses;
     const candidates = matched.length > 0 ? matched : addresses;
 
-    if (options?.all) {
+    if (options?.all === true) {
       callback(
         null,
         candidates.map<LookupAddress>((address) => ({
@@ -325,6 +327,7 @@ function sendWebhookRequest(
     headers: Record<string, string>;
     body: string;
     timeoutMs: number;
+    ca?: string | Buffer;
   },
 ): Promise<WebhookHttpResponse> {
   return new Promise((resolve, reject) => {
@@ -347,6 +350,7 @@ function sendWebhookRequest(
       headers: options.headers,
       lookup: createPinnedLookup(options.addresses),
       signal: AbortSignal.timeout(options.timeoutMs),
+      ...(options.ca ? { ca: options.ca } : {}),
     };
 
     const handleResponse = (res: IncomingMessage): void => {
@@ -600,6 +604,7 @@ export async function dispatchWebhookJob(
       },
       body: rawBody,
       timeoutMs,
+      ca: deps.ca,
     });
   } catch (err) {
     return failNetwork(formatNetworkError(err, timeoutMs));
