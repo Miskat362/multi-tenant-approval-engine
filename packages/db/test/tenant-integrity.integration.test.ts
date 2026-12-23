@@ -165,7 +165,7 @@ describe.skipIf(!hasDatabase)('Tenant-safe composite foreign keys & users passwo
       .values({
         tenantId: tenantA,
         url: 'https://hooks.example.test/a',
-        secret: 'whsec_integrity_a',
+        secret: 'v1:AAAAAAAAAAAAAAAA:AAAAAAAAAAAAAAAAAAAAAA==:AAAAAAAAAAAAAAAAAAAAAA==',
         subscribedEvents: ['request.submitted'],
       })
       .returning({ id: webhookEndpoints.id });
@@ -174,7 +174,7 @@ describe.skipIf(!hasDatabase)('Tenant-safe composite foreign keys & users passwo
       .values({
         tenantId: tenantB,
         url: 'https://hooks.example.test/b',
-        secret: 'whsec_integrity_b',
+        secret: 'v1:AAAAAAAAAAAAAAAA:AAAAAAAAAAAAAAAAAAAAAA==:AAAAAAAAAAAAAAAAAAAAAA==',
         subscribedEvents: ['request.submitted'],
       })
       .returning({ id: webhookEndpoints.id });

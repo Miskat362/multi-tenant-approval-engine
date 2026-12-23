@@ -17,6 +17,7 @@ import {
   withTenantTx,
   type DbClientHandle,
 } from '@approval-engine/db';
+import { encryptWebhookSecret } from '@approval-engine/shared/server';
 import { pollAndEnqueueOutbox, webhookJobId } from '../src/outbox-poller';
 import {
   WEBHOOK_MAX_ATTEMPTS,
@@ -39,6 +40,13 @@ if (process.env.CI && !hasIntegration) {
 }
 
 const OUTBOX_TEST_LOCK_KEY = 440_004;
+const TEST_WEBHOOK_SECRET_KEY = Buffer.from('0123456789abcdef0123456789abcdef').toString(
+  'base64',
+);
+const DISPATCH_TEST_DEPS = {
+  allowPrivate: true,
+  secretKey: TEST_WEBHOOK_SECRET_KEY,
+} as const;
 
 type ClaimedOutboxRow = {
   id: string;
@@ -125,17 +133,23 @@ describe.skipIf(!hasIntegration)('Outbox reliability with local HTTP, Postgres, 
     url: string,
     subscribedEvents = ['request.approved'],
   ): Promise<string> {
-    const [endpoint] = await migrator.db
-      .insert(webhookEndpoints)
-      .values({
-        tenantId,
-        url,
-        secret: `whsec_${randomUUID().slice(0, 8)}`,
-        subscribedEvents,
-        isActive: true,
-      })
-      .returning({ id: webhookEndpoints.id });
-    return endpoint!.id;
+    const endpointId = randomUUID();
+    const plaintextSecret = `whsec_${randomUUID().slice(0, 8)}`;
+    const encryptedSecret = encryptWebhookSecret(
+      plaintextSecret,
+      TEST_WEBHOOK_SECRET_KEY,
+      tenantId,
+      endpointId,
+    );
+    await migrator.db.insert(webhookEndpoints).values({
+      id: endpointId,
+      tenantId,
+      url,
+      secret: encryptedSecret,
+      subscribedEvents,
+      isActive: true,
+    });
+    return endpointId;
   }
 
   async function createOutboxEvent(tenantId: string, eventType = 'request.approved') {
@@ -177,11 +191,14 @@ describe.skipIf(!hasIntegration)('Outbox reliability with local HTTP, Postgres, 
       const worker = new Worker<WebhookJobPayload>(
         queueName,
         async (job) => {
-          await dispatchWebhookJob({
-            ...job.data,
-            attempt: job.attemptsMade + 1,
-            maxAttempts: job.opts.attempts ?? WEBHOOK_MAX_ATTEMPTS,
-          });
+          await dispatchWebhookJob(
+            {
+              ...job.data,
+              attempt: job.attemptsMade + 1,
+              maxAttempts: job.opts.attempts ?? WEBHOOK_MAX_ATTEMPTS,
+            },
+            DISPATCH_TEST_DEPS,
+          );
         },
         {
           connection: conn,
@@ -604,16 +621,19 @@ describe.skipIf(!hasIntegration)('Outbox reliability with local HTTP, Postgres, 
       runtime.db,
     );
 
-    await dispatchWebhookJob({
-      outboxEventId: event.id,
-      tenantId,
-      endpointId,
-      eventType: event.eventType,
-      idempotencyKey: event.idempotencyKey,
-      payloadJson: event.payloadJson,
-      attempt: 1,
-      maxAttempts: WEBHOOK_MAX_ATTEMPTS,
-    });
+    await dispatchWebhookJob(
+      {
+        outboxEventId: event.id,
+        tenantId,
+        endpointId,
+        eventType: event.eventType,
+        idempotencyKey: event.idempotencyKey,
+        payloadJson: event.payloadJson,
+        attempt: 1,
+        maxAttempts: WEBHOOK_MAX_ATTEMPTS,
+      },
+      DISPATCH_TEST_DEPS,
+    );
 
     expect(server.requests).toHaveLength(0);
     expect(await getDeliveries(event.id)).toEqual([]);

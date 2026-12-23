@@ -128,7 +128,7 @@ describe.skipIf(!hasDatabase)('Outbox lease schema and delivery target isolation
       .values({
         tenantId,
         url: `https://hooks.example.test/${randomUUID()}`,
-        secret: 'whsec_outbox_test',
+        secret: 'v1:AAAAAAAAAAAAAAAA:AAAAAAAAAAAAAAAAAAAAAA==:AAAAAAAAAAAAAAAAAAAAAA==',
         subscribedEvents: ['request.approved'],
       })
       .returning();

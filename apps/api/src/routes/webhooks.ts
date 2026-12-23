@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import {
   desc,
@@ -7,23 +7,21 @@ import {
   webhookDeliveries,
   webhookEndpoints,
 } from '@approval-engine/db';
-import { CreateWebhookEndpointSchema } from '@approval-engine/shared';
+import { CreateWebhookEndpointSchema, REDACTED_WEBHOOK_SECRET } from '@approval-engine/shared';
+import { encryptWebhookSecret } from '@approval-engine/shared/server';
 import { AppError } from '../lib/errors';
 import { makeAuthenticateHook } from '../plugins/auth';
 import { makeTenantExecutor } from '../plugins/rbac';
 import { appendAuditLog } from '../services/audit.service';
 import type { RbacRoutesDeps } from './roles';
 
-function maskSecret(secret: string): string {
-  if (secret.length <= 10) {
-    return '****';
-  }
-  return `${secret.slice(0, 8)}...${secret.slice(-4)}`;
+export interface WebhooksRoutesDeps extends RbacRoutesDeps {
+  webhookSecretKey: string;
 }
 
 export async function registerWebhooksRoutes(
   app: FastifyInstance,
-  deps: RbacRoutesDeps,
+  deps: WebhooksRoutesDeps,
 ): Promise<void> {
   const authenticate = makeAuthenticateHook(deps.jwtSecret);
   const withAuthorizedTenantTx = makeTenantExecutor({
@@ -41,7 +39,7 @@ export async function registerWebhooksRoutes(
       return {
         endpoints: endpoints.map((ep) => ({
           ...ep,
-          secret: maskSecret(ep.secret),
+          secret: REDACTED_WEBHOOK_SECRET,
         })),
       };
     });
@@ -49,15 +47,24 @@ export async function registerWebhooksRoutes(
 
   app.post('/api/v1/webhooks', { preHandler: authenticate }, async (request, reply) => {
     const body = CreateWebhookEndpointSchema.parse(request.body);
-    const secret = body.secret ?? `whsec_${randomBytes(24).toString('hex')}`;
 
     const created = await withAuthorizedTenantTx(request, ['webhook:manage'], async (tx, ctx) => {
+      const endpointId = randomUUID();
+      const plaintextSecret = `whsec_${randomBytes(24).toString('hex')}`;
+      const encryptedSecret = encryptWebhookSecret(
+        plaintextSecret,
+        deps.webhookSecretKey,
+        ctx.tenantId,
+        endpointId,
+      );
+
       const [endpoint] = await tx
         .insert(webhookEndpoints)
         .values({
+          id: endpointId,
           tenantId: ctx.tenantId,
           url: body.url,
-          secret,
+          secret: encryptedSecret,
           subscribedEvents: body.subscribedEvents,
           isActive: true,
         })
@@ -74,10 +81,11 @@ export async function registerWebhooksRoutes(
         afterJson: {
           url: endpoint!.url,
           subscribedEvents: endpoint!.subscribedEvents,
+          secret: REDACTED_WEBHOOK_SECRET,
         },
       });
 
-      return endpoint!;
+      return { ...endpoint!, secret: plaintextSecret };
     });
 
     return reply.status(201).send({ endpoint: created });

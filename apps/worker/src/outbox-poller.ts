@@ -16,8 +16,9 @@ import {
   type WebhookJobPayload,
 } from './webhook-worker';
 
-// Worst-case retry time: 5 attempts x 10s timeout + 62s backoff (2+4+8+16+32s)
-// + 60s capped Retry-After = 172s, comfortably below the 5-minute (300s) lease.
+// Worst-case retry time: 5 attempts x 5s timeout + 4 retries x 60s capped Retry-After
+// = 265s (fixed backoff totals at most 30s across the 4 retries and is replaced when
+// Retry-After is present), below the 5-minute (300s) lease with a 35s margin.
 export const DEFAULT_OUTBOX_LEASE_MS = 300_000;
 
 type ClaimedOutboxRow = {

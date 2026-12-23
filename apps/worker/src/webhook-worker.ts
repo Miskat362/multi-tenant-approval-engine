@@ -1,3 +1,13 @@
+import { lookup as dnsLookup } from 'node:dns/promises';
+import {
+  request as httpRequest,
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+  type RequestOptions,
+} from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import type { LookupAddress } from 'node:dns';
+import type { LookupFunction } from 'node:net';
 import {
   and,
   eq,
@@ -9,6 +19,8 @@ import {
   withTenantTx,
   type DbTransaction,
 } from '@approval-engine/db';
+import { getWebhookUrlValidationError, isIpLiteral, isPublicIp } from '@approval-engine/shared';
+import { decryptWebhookSecret } from '@approval-engine/shared/server';
 import {
   WebhookDeliveryError,
   isRetryableHttpStatus,
@@ -19,8 +31,8 @@ import { signWebhookPayload } from './signing';
 export * from './retry-policy';
 
 export const WEBHOOK_QUEUE_NAME = 'webhook-dispatch';
+export const DEFAULT_DELIVERY_TIMEOUT_MS = 5_000;
 const MAX_RESPONSE_BODY_LENGTH = 2_048;
-const DEFAULT_DELIVERY_TIMEOUT_MS = 10_000;
 
 export interface WebhookJobPayload {
   outboxEventId: string;
@@ -220,21 +232,74 @@ export interface DispatchJobInput extends WebhookJobPayload {
   maxAttempts: number;
 }
 
-export interface DispatchJobDeps {
-  store?: WebhookDeliveryStore;
-  fetchFn?: typeof fetch;
-  timeoutMs?: number;
-  now?: () => number;
+export interface ResolvedAddress {
+  address: string;
+  family: number;
 }
 
-function formatNetworkError(err: unknown, timeoutMs: number): string {
-  if (err instanceof Error) {
-    if (err.name === 'TimeoutError' || err.name === 'AbortError') {
-      return `Request timed out after ${timeoutMs}ms`;
+export type ResolveHostnameFn = (hostname: string) => Promise<ResolvedAddress[]>;
+
+export interface DispatchJobDeps {
+  store?: WebhookDeliveryStore;
+  resolveHostname?: ResolveHostnameFn;
+  secretKey?: string | Buffer;
+  allowPrivate?: boolean;
+  timeoutMs?: number;
+  now?: () => number;
+  /** Test-only: additional trusted CA certificates for local TLS fixtures. */
+  ca?: string | Buffer;
+}
+
+const defaultResolveHostname: ResolveHostnameFn = (hostname) =>
+  dnsLookup(hostname, { all: true });
+
+function defaultAllowPrivate(): boolean {
+  return (
+    process.env.NODE_ENV !== 'production' && process.env.WEBHOOK_ALLOW_PRIVATE === 'true'
+  );
+}
+
+function stripIpv6Brackets(hostname: string): string {
+  return hostname.startsWith('[') && hostname.endsWith(']')
+    ? hostname.slice(1, -1)
+    : hostname;
+}
+
+export function createPinnedLookup(addresses: ResolvedAddress[]): LookupFunction {
+  return (hostname, options, callback) => {
+    void hostname;
+    const requestedFamily =
+      typeof options?.family === 'number'
+        ? options.family
+        : typeof options?.family === 'string'
+          ? Number(options.family)
+          : undefined;
+    const matched =
+      requestedFamily === 4 || requestedFamily === 6
+        ? addresses.filter((address) => address.family === requestedFamily)
+        : addresses;
+    const candidates = matched.length > 0 ? matched : addresses;
+
+    if (options?.all === true) {
+      callback(
+        null,
+        candidates.map<LookupAddress>((address) => ({
+          address: address.address,
+          family: address.family,
+        })),
+      );
+      return;
     }
-    return err.message || 'Network error';
-  }
-  return 'Network error';
+
+    const first = candidates[0]!;
+    callback(null, first.address, first.family);
+  };
+}
+
+interface WebhookHttpResponse {
+  statusCode: number;
+  headers: IncomingHttpHeaders;
+  body: string;
 }
 
 function truncateResponseBody(body: string): string {
@@ -255,14 +320,131 @@ function truncateResponseBody(body: string): string {
   return truncated;
 }
 
+function sendWebhookRequest(
+  url: URL,
+  options: {
+    addresses: ResolvedAddress[];
+    headers: Record<string, string>;
+    body: string;
+    timeoutMs: number;
+    ca?: string | Buffer;
+  },
+): Promise<WebhookHttpResponse> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finishResolve = (value: WebhookHttpResponse): void => {
+      if (!settled) {
+        settled = true;
+        resolve(value);
+      }
+    };
+    const finishReject = (err: unknown): void => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    };
+
+    const requestOptions: RequestOptions = {
+      method: 'POST',
+      headers: options.headers,
+      lookup: createPinnedLookup(options.addresses),
+      signal: AbortSignal.timeout(options.timeoutMs),
+      ...(options.ca ? { ca: options.ca } : {}),
+    };
+
+    const handleResponse = (res: IncomingMessage): void => {
+      const chunks: Buffer[] = [];
+      let bytes = 0;
+      let truncated = false;
+
+      const complete = (): void => {
+        const body = truncateResponseBody(Buffer.concat(chunks).toString('utf8'));
+        finishResolve({
+          statusCode: res.statusCode ?? 0,
+          headers: res.headers,
+          body,
+        });
+      };
+
+      res.on('data', (chunk: Buffer) => {
+        if (settled) {
+          return;
+        }
+        if (bytes >= MAX_RESPONSE_BODY_LENGTH) {
+          truncated = true;
+          res.destroy();
+          complete();
+          return;
+        }
+        const remaining = MAX_RESPONSE_BODY_LENGTH - bytes;
+        if (chunk.length > remaining) {
+          chunks.push(chunk.subarray(0, remaining));
+          bytes += remaining;
+          truncated = true;
+          res.destroy();
+          complete();
+          return;
+        }
+        chunks.push(chunk);
+        bytes += chunk.length;
+      });
+      res.on('end', complete);
+      res.on('close', () => {
+        if (settled) {
+          return;
+        }
+        if (truncated) {
+          complete();
+          return;
+        }
+        if (!res.complete) {
+          finishReject(new Error('Connection closed before response completed'));
+          return;
+        }
+        complete();
+      });
+      res.on('error', (err) => {
+        if (truncated) {
+          complete();
+        } else {
+          finishReject(err);
+        }
+      });
+    };
+
+    const req =
+      url.protocol === 'http:'
+        ? httpRequest(url, requestOptions, handleResponse)
+        : httpsRequest(url, requestOptions, handleResponse);
+
+    req.on('error', (err) => finishReject(err));
+    req.end(options.body);
+  });
+}
+
+function formatNetworkError(err: unknown, timeoutMs: number): string {
+  if (err instanceof Error) {
+    if (err.name === 'TimeoutError' || err.name === 'AbortError') {
+      return `Request timed out after ${timeoutMs}ms`;
+    }
+    return err.message || 'Network error';
+  }
+  return 'Network error';
+}
+
 export async function dispatchWebhookJob(
   job: DispatchJobInput,
   deps: DispatchJobDeps = {},
 ): Promise<void> {
   const store = deps.store ?? pgWebhookStore;
-  const fetchFn = deps.fetchFn ?? fetch;
+  const resolveHostname = deps.resolveHostname ?? defaultResolveHostname;
   const timeoutMs = deps.timeoutMs ?? DEFAULT_DELIVERY_TIMEOUT_MS;
   const now = deps.now ?? Date.now;
+  const allowPrivate = deps.allowPrivate ?? defaultAllowPrivate();
+  if (allowPrivate && process.env.NODE_ENV === 'production') {
+    throw new Error('WEBHOOK_ALLOW_PRIVATE must not be enabled in production');
+  }
 
   const target = await store.loadDeliveryTarget(
     job.tenantId,
@@ -274,13 +456,6 @@ export async function dispatchWebhookJob(
   }
 
   const endpoint = target.endpoint;
-  const rawBody = JSON.stringify({
-    id: job.outboxEventId,
-    eventType: job.eventType,
-    idempotencyKey: job.idempotencyKey,
-    data: job.payloadJson,
-  });
-  const signature = signWebhookPayload(endpoint.secret, rawBody);
   const deliveryBase = {
     outboxEventId: job.outboxEventId,
     endpointId: job.endpointId,
@@ -293,30 +468,32 @@ export async function dispatchWebhookJob(
     attempt: job.attempt,
   };
 
-  let response: Response;
-  let responseBody: string;
-  try {
-    response = await fetchFn(endpoint.url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Webhook-Event': job.eventType,
-        'X-Idempotency-Key': job.idempotencyKey,
-        'X-Webhook-Signature': signature,
-      },
-      body: rawBody,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    responseBody = truncateResponseBody(await response.text());
-  } catch (err) {
-    const message = formatNetworkError(err, timeoutMs);
+  const failDestination = async (message: string): Promise<never> => {
     await store.recordDelivery(job.tenantId, {
       ...deliveryBase,
       httpStatus: null,
       responseBody: null,
       errorMessage: message,
     });
+    await store.completeDeliveryTarget(job.tenantId, {
+      ...completionBase,
+      succeeded: false,
+      errorMessage: message,
+    });
+    throw new WebhookDeliveryError(message, {
+      httpStatus: null,
+      retryable: false,
+      retryAfterMs: null,
+    });
+  };
 
+  const failNetwork = async (message: string): Promise<never> => {
+    await store.recordDelivery(job.tenantId, {
+      ...deliveryBase,
+      httpStatus: null,
+      responseBody: null,
+      errorMessage: message,
+    });
     const retryable = job.attempt < job.maxAttempts;
     if (!retryable) {
       await store.completeDeliveryTarget(job.tenantId, {
@@ -325,21 +502,142 @@ export async function dispatchWebhookJob(
         errorMessage: message,
       });
     }
-
     throw new WebhookDeliveryError(message, {
       httpStatus: null,
       retryable,
       retryAfterMs: null,
     });
+  };
+
+  let url: URL;
+  let hostname: string;
+  try {
+    const urlError = getWebhookUrlValidationError(endpoint.url, {
+      allowPrivate,
+      allowHttp: allowPrivate,
+    });
+    if (urlError) {
+      throw new Error(`Blocked webhook destination: ${urlError}`);
+    }
+    url = new URL(endpoint.url);
+    hostname = stripIpv6Brackets(url.hostname);
+    if (!hostname) {
+      throw new Error('Blocked webhook destination: URL has no hostname');
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Blocked webhook destination';
+    return failDestination(message);
   }
 
-  const succeeded = response.ok;
-  const errorMessage = succeeded ? null : `HTTP ${response.status}`;
+  let addresses: ResolvedAddress[];
+  if (isIpLiteral(hostname)) {
+    if (!allowPrivate && !isPublicIp(hostname)) {
+      return failDestination(
+        `Blocked webhook destination: ${hostname} is not a public IP address`,
+      );
+    }
+    addresses = [{ address: hostname, family: hostname.includes('.') ? 4 : 6 }];
+  } else {
+    let resolved: ResolvedAddress[];
+    try {
+      resolved = await resolveHostname(hostname);
+    } catch (err) {
+      const detail = err instanceof Error && err.message ? `: ${err.message}` : '';
+      return failNetwork(`DNS lookup failed for ${hostname}${detail}`);
+    }
+
+    if (resolved.length === 0) {
+      return failDestination(
+        `Blocked webhook destination: ${hostname} resolved to no addresses`,
+      );
+    }
+
+    const blocked = resolved.find(
+      (address) => !allowPrivate && !isPublicIp(address.address),
+    );
+    if (blocked) {
+      return failDestination(
+        `Blocked webhook destination: ${hostname} resolved to non-public address ${blocked.address}`,
+      );
+    }
+
+    addresses = resolved.map((address) => ({
+      address: address.address,
+      family: address.family === 6 ? 6 : 4,
+    }));
+  }
+
+  let plaintextSecret: string;
+  try {
+    const secretKey = deps.secretKey ?? process.env.WEBHOOK_SECRET_KEY;
+    if (!secretKey) {
+      throw new Error('missing key');
+    }
+    plaintextSecret = decryptWebhookSecret(
+      endpoint.secret,
+      secretKey,
+      job.tenantId,
+      endpoint.id,
+    );
+  } catch {
+    return failDestination('Failed to decrypt webhook signing secret');
+  }
+
+  const rawBody = JSON.stringify({
+    id: job.outboxEventId,
+    eventType: job.eventType,
+    idempotencyKey: job.idempotencyKey,
+    data: job.payloadJson,
+  });
+  const signature = signWebhookPayload(plaintextSecret, rawBody);
+
+  let response: WebhookHttpResponse;
+  try {
+    response = await sendWebhookRequest(url, {
+      addresses,
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(rawBody, 'utf8')),
+        'X-Webhook-Event': job.eventType,
+        'X-Idempotency-Key': job.idempotencyKey,
+        'X-Webhook-Signature': signature,
+      },
+      body: rawBody,
+      timeoutMs,
+      ca: deps.ca,
+    });
+  } catch (err) {
+    return failNetwork(formatNetworkError(err, timeoutMs));
+  }
+
+  const statusCode = response.statusCode;
+  if (statusCode >= 300 && statusCode < 400) {
+    const message = `Endpoint ${endpoint.url} responded with redirect HTTP ${statusCode}; redirects are not followed`;
+    await store.recordDelivery(job.tenantId, {
+      ...deliveryBase,
+      httpStatus: statusCode,
+      responseBody: response.body,
+      errorMessage: message,
+    });
+    await store.completeDeliveryTarget(job.tenantId, {
+      ...completionBase,
+      succeeded: false,
+      errorMessage: message,
+    });
+    throw new WebhookDeliveryError(message, {
+      httpStatus: statusCode,
+      retryable: false,
+      retryAfterMs: null,
+    });
+  }
+
+  const succeeded = statusCode >= 200 && statusCode < 300;
+  const errorMessage = succeeded ? null : `HTTP ${statusCode}`;
 
   await store.recordDelivery(job.tenantId, {
     ...deliveryBase,
-    httpStatus: response.status,
-    responseBody,
+    httpStatus: statusCode,
+    responseBody: response.body,
     errorMessage,
   });
 
@@ -352,7 +650,7 @@ export async function dispatchWebhookJob(
     return;
   }
 
-  const retryable = isRetryableHttpStatus(response.status) && job.attempt < job.maxAttempts;
+  const retryable = isRetryableHttpStatus(statusCode) && job.attempt < job.maxAttempts;
   if (!retryable) {
     await store.completeDeliveryTarget(job.tenantId, {
       ...completionBase,
@@ -361,15 +659,17 @@ export async function dispatchWebhookJob(
     });
   }
 
+  const retryAfterHeader = response.headers['retry-after'];
+  const retryAfterValue = Array.isArray(retryAfterHeader)
+    ? (retryAfterHeader[0] ?? null)
+    : (retryAfterHeader ?? null);
   const retryAfterMs =
-    response.status === 429
-      ? parseRetryAfterMs(response.headers.get('retry-after'), now())
-      : null;
+    statusCode === 429 ? parseRetryAfterMs(retryAfterValue, now()) : null;
 
   throw new WebhookDeliveryError(
-    `Endpoint ${endpoint.url} responded with HTTP ${response.status}`,
+    `Endpoint ${endpoint.url} responded with HTTP ${statusCode}`,
     {
-      httpStatus: response.status,
+      httpStatus: statusCode,
       retryable,
       retryAfterMs,
     },
