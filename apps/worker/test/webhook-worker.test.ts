@@ -1,11 +1,21 @@
 import { describe, expect, it } from 'vitest';
+import { encryptWebhookSecret } from '@approval-engine/shared/webhook-secret';
 import { WebhookDeliveryError } from '../src/retry-policy';
+import { verifyWebhookSignature } from '../src/signing';
 import {
+  DEFAULT_DELIVERY_TIMEOUT_MS,
   dispatchWebhookJob,
   type WebhookDeliveryStore,
   type WebhookDeliveryTargetStatus,
 } from '../src/webhook-worker';
 import { startHttpServer } from './http-test-server';
+
+const TEST_WEBHOOK_SECRET_KEY = Buffer.from('0123456789abcdef0123456789abcdef').toString(
+  'base64',
+);
+const PLAINTEXT_SECRET = 'whsec_test_1234567890abcdef';
+const TEST_TENANT_ID = 'tenant-1';
+const TEST_ENDPOINT_ID = 'ep-1';
 
 interface RecordedDelivery {
   endpointId: string;
@@ -25,6 +35,7 @@ interface RecordedCompletion {
 function createFakeStore(options: {
   url: string;
   targetStatus?: WebhookDeliveryTargetStatus | null;
+  secret?: string;
 }) {
   const deliveries: RecordedDelivery[] = [];
   const completions: RecordedCompletion[] = [];
@@ -37,9 +48,16 @@ function createFakeStore(options: {
       return {
         status: options.targetStatus ?? 'PENDING',
         endpoint: {
-          id: 'ep-1',
+          id: TEST_ENDPOINT_ID,
           url: options.url,
-          secret: 'whsec_test_1234567890abcdef',
+          secret:
+            options.secret ??
+            encryptWebhookSecret(
+              PLAINTEXT_SECRET,
+              TEST_WEBHOOK_SECRET_KEY,
+              TEST_TENANT_ID,
+              TEST_ENDPOINT_ID,
+            ),
         },
       };
     },
@@ -65,11 +83,16 @@ function createFakeStore(options: {
   return { store, deliveries, completions };
 }
 
+const LOCAL_HTTP_DEPS = {
+  secretKey: TEST_WEBHOOK_SECRET_KEY,
+  allowPrivate: true,
+} as const;
+
 function jobInput(attempt = 1, maxAttempts = 5) {
   return {
     outboxEventId: 'evt-1',
-    tenantId: 'tenant-1',
-    endpointId: 'ep-1',
+    tenantId: TEST_TENANT_ID,
+    endpointId: TEST_ENDPOINT_ID,
     eventType: 'request.approved',
     idempotencyKey: 'approval_request:req-1:request.approved:v3',
     payloadJson: { requestId: 'req-1', status: 'APPROVED' },
@@ -89,6 +112,10 @@ async function expectWebhookError(promise: Promise<unknown>): Promise<WebhookDel
 }
 
 describe('dispatchWebhookJob', () => {
+  it('uses a 5 second delivery timeout by default', () => {
+    expect(DEFAULT_DELIVERY_TIMEOUT_MS).toBe(5_000);
+  });
+
   it('delivers a signed payload with idempotency header and marks the target succeeded on 200', async () => {
     const server = await startHttpServer((_req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/plain' });
@@ -97,15 +124,17 @@ describe('dispatchWebhookJob', () => {
 
     try {
       const { store, deliveries, completions } = createFakeStore({ url: server.url });
-      await dispatchWebhookJob(jobInput(), { store });
+      await dispatchWebhookJob(jobInput(), { store, ...LOCAL_HTTP_DEPS });
 
       expect(server.requests).toHaveLength(1);
       expect(server.requests[0]!.headers['x-idempotency-key']).toBe(
         'approval_request:req-1:request.approved:v3',
       );
       expect(server.requests[0]!.headers['x-webhook-event']).toBe('request.approved');
-      expect(server.requests[0]!.headers['x-webhook-signature']).toMatch(
-        /^t=\d+,v1=[0-9a-f]{64}$/,
+      const signature = String(server.requests[0]!.headers['x-webhook-signature']);
+      expect(signature).toMatch(/^t=\d+,v1=[0-9a-f]{64}$/);
+      expect(verifyWebhookSignature(PLAINTEXT_SECRET, server.requests[0]!.body, signature)).toBe(
+        true,
       );
       expect(deliveries).toEqual([
         {
@@ -132,7 +161,7 @@ describe('dispatchWebhookJob', () => {
 
     try {
       const { store, deliveries } = createFakeStore({ url: server.url });
-      await dispatchWebhookJob(jobInput(), { store });
+      await dispatchWebhookJob(jobInput(), { store, ...LOCAL_HTTP_DEPS });
 
       expect(deliveries[0]!.responseBody).toHaveLength(2_048);
     } finally {
@@ -149,7 +178,7 @@ describe('dispatchWebhookJob', () => {
     try {
       const { store, deliveries, completions } = createFakeStore({ url: server.url });
       const err = await expectWebhookError(
-        dispatchWebhookJob(jobInput(1, 5), { store }),
+        dispatchWebhookJob(jobInput(1, 5), { store, ...LOCAL_HTTP_DEPS }),
       );
 
       expect(err.retryable).toBe(false);
@@ -172,7 +201,7 @@ describe('dispatchWebhookJob', () => {
     try {
       const { store, completions } = createFakeStore({ url: server.url });
       const err = await expectWebhookError(
-        dispatchWebhookJob(jobInput(2, 5), { store }),
+        dispatchWebhookJob(jobInput(2, 5), { store, ...LOCAL_HTTP_DEPS }),
       );
 
       expect(err.retryable).toBe(true);
@@ -191,7 +220,7 @@ describe('dispatchWebhookJob', () => {
     try {
       const { store, completions } = createFakeStore({ url: server.url });
       const err = await expectWebhookError(
-        dispatchWebhookJob(jobInput(1, 5), { store }),
+        dispatchWebhookJob(jobInput(1, 5), { store, ...LOCAL_HTTP_DEPS }),
       );
 
       expect(err.retryable).toBe(true);
@@ -205,7 +234,10 @@ describe('dispatchWebhookJob', () => {
       try {
         const cappedFake = createFakeStore({ url: capped.url });
         const cappedErr = await expectWebhookError(
-          dispatchWebhookJob(jobInput(1, 5), { store: cappedFake.store }),
+          dispatchWebhookJob(jobInput(1, 5), {
+            store: cappedFake.store,
+            ...LOCAL_HTTP_DEPS,
+          }),
         );
         expect(cappedErr.retryAfterMs).toBe(60_000);
       } finally {
@@ -225,7 +257,7 @@ describe('dispatchWebhookJob', () => {
     try {
       const { store, deliveries, completions } = createFakeStore({ url: server.url });
       const err = await expectWebhookError(
-        dispatchWebhookJob(jobInput(5, 5), { store }),
+        dispatchWebhookJob(jobInput(5, 5), { store, ...LOCAL_HTTP_DEPS }),
       );
 
       expect(err.retryable).toBe(false);
@@ -247,7 +279,7 @@ describe('dispatchWebhookJob', () => {
     try {
       const { store, deliveries, completions } = createFakeStore({ url: server.url });
       const err = await expectWebhookError(
-        dispatchWebhookJob(jobInput(1, 5), { store }),
+        dispatchWebhookJob(jobInput(1, 5), { store, ...LOCAL_HTTP_DEPS }),
       );
 
       expect(err.retryable).toBe(true);
@@ -270,7 +302,11 @@ describe('dispatchWebhookJob', () => {
     try {
       const { store, deliveries, completions } = createFakeStore({ url: server.url });
       const err = await expectWebhookError(
-        dispatchWebhookJob(jobInput(1, 5), { store, timeoutMs: 50 }),
+        dispatchWebhookJob(jobInput(1, 5), {
+          store,
+          ...LOCAL_HTTP_DEPS,
+          timeoutMs: 50,
+        }),
       );
 
       expect(err.retryable).toBe(true);
@@ -295,7 +331,7 @@ describe('dispatchWebhookJob', () => {
         url: server.url,
         targetStatus: 'SUCCEEDED',
       });
-      await dispatchWebhookJob(jobInput(), { store });
+      await dispatchWebhookJob(jobInput(), { store, ...LOCAL_HTTP_DEPS });
 
       expect(server.requests).toEqual([]);
       expect(deliveries).toEqual([]);
