@@ -112,18 +112,23 @@ describe('JWT verification rejects invalid tokens with 401', () => {
     expect(res.json().error.code).toBe('ERR_UNAUTHORIZED');
   }
 
-  it('accepts a properly signed token past authentication (reaches /me user lookup)', async () => {
-    // No DB is configured, so passing authentication fails later with 500, not 401.
+  async function expectAuthenticatedPastGuard(target: FastifyInstance, token: string) {
+    const res = await target.inject({
+      method: 'POST',
+      url: '/api/v1/auth/switch-tenant',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {},
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('ERR_VALIDATION');
+  }
+
+  it('accepts a properly signed token past authentication (reaches route validation)', async () => {
     const token = await signAccessToken(
       { sub: USER_ID, activeTenantId: TENANT_ID },
       SECRET,
     );
-    const res = await baseApp.inject({
-      method: 'GET',
-      url: '/api/v1/auth/me',
-      headers: { authorization: `Bearer ${token}` },
-    });
-    expect(res.statusCode).not.toBe(401);
+    await expectAuthenticatedPastGuard(baseApp, token);
   });
 
   it.each([
@@ -166,11 +171,6 @@ describe('JWT verification rejects invalid tokens with 401', () => {
       SECRET,
       { issuer: 'custom-issuer', audience: 'custom-audience' },
     );
-    const res = await customClaimsApp.inject({
-      method: 'GET',
-      url: '/api/v1/auth/me',
-      headers: { authorization: `Bearer ${customTokenValue}` },
-    });
-    expect(res.statusCode).not.toBe(401);
+    await expectAuthenticatedPastGuard(customClaimsApp, customTokenValue);
   });
 });
