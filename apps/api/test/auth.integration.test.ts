@@ -19,6 +19,7 @@ const runtimeUrl = process.env.DATABASE_URL;
 const migratorUrl = process.env.DATABASE_MIGRATOR_URL ?? runtimeUrl;
 const hasDatabase = Boolean(runtimeUrl && migratorUrl);
 const SECRET = 'auth-integration-jwt-secret-min-32-chars';
+const WEB_ORIGIN = process.env.WEB_ORIGIN ?? 'http://localhost:3000';
 
 if (process.env.CI && !hasDatabase) {
   throw new Error(
@@ -95,6 +96,7 @@ describe.skipIf(!hasDatabase)('Auth end-to-end with restricted users table', () 
       const loginRes = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/login',
+        headers: { origin: WEB_ORIGIN },
         payload: { email: userEmail.toUpperCase(), password: demoPassword },
       });
       expect(loginRes.statusCode).toBe(200);
@@ -106,6 +108,7 @@ describe.skipIf(!hasDatabase)('Auth end-to-end with restricted users table', () 
       const wrongPassword = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/login',
+        headers: { origin: WEB_ORIGIN },
         payload: { email: userEmail, password: 'WrongPassword!' },
       });
       expect(wrongPassword.statusCode).toBe(401);
@@ -148,6 +151,7 @@ describe.skipIf(!hasDatabase)('Auth end-to-end with restricted users table', () 
       const first = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/register',
+        headers: { origin: WEB_ORIGIN },
         payload,
       });
       expect(first.statusCode).toBe(201);
@@ -161,6 +165,7 @@ describe.skipIf(!hasDatabase)('Auth end-to-end with restricted users table', () 
       const duplicate = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/register',
+        headers: { origin: WEB_ORIGIN },
         payload,
       });
       expect(duplicate.statusCode).toBe(409);

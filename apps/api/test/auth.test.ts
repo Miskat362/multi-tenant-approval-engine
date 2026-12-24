@@ -36,6 +36,7 @@ describe('auth & health routes', () => {
     const res = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/login',
+      headers: { origin: process.env.WEB_ORIGIN ?? 'http://localhost:3000' },
       payload: { email: 'not-an-email', password: '' },
     });
     expect(res.statusCode).toBe(400);

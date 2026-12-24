@@ -1,42 +1,35 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { loadEnv } from '../src/env';
 
 const TEST_WEBHOOK_SECRET_KEY = Buffer.from('0123456789abcdef0123456789abcdef').toString(
   'base64',
 );
 
-const originalKey = process.env.AUDIT_CHECKPOINT_KEY;
-const originalWebhookKey = process.env.WEBHOOK_SECRET_KEY;
-const originalWebhookAllowPrivate = process.env.WEBHOOK_ALLOW_PRIVATE;
-const originalNodeEnv = process.env.NODE_ENV;
-const originalJwtSecret = process.env.JWT_SECRET;
+const originalEnv = { ...process.env };
+
+beforeEach(() => {
+  process.env.AUDIT_CHECKPOINT_KEY = 'k'.repeat(32);
+  process.env.WEBHOOK_SECRET_KEY = TEST_WEBHOOK_SECRET_KEY;
+  delete process.env.JWT_SECRET;
+  delete process.env.NODE_ENV;
+  delete process.env.WEBHOOK_ALLOW_PRIVATE;
+  delete process.env.COOKIE_SAMESITE;
+  delete process.env.COOKIE_SECURE;
+  delete process.env.WEB_ORIGIN;
+  delete process.env.CORS_ORIGIN;
+  delete process.env.TRUST_PROXY;
+  delete process.env.JWT_ISSUER;
+  delete process.env.JWT_AUDIENCE;
+  delete process.env.JWT_EXPIRES_IN;
+});
 
 afterEach(() => {
-  if (originalKey === undefined) {
-    delete process.env.AUDIT_CHECKPOINT_KEY;
-  } else {
-    process.env.AUDIT_CHECKPOINT_KEY = originalKey;
+  for (const key of Object.keys(process.env)) {
+    if (!(key in originalEnv)) {
+      delete process.env[key];
+    }
   }
-  if (originalWebhookKey === undefined) {
-    delete process.env.WEBHOOK_SECRET_KEY;
-  } else {
-    process.env.WEBHOOK_SECRET_KEY = originalWebhookKey;
-  }
-  if (originalWebhookAllowPrivate === undefined) {
-    delete process.env.WEBHOOK_ALLOW_PRIVATE;
-  } else {
-    process.env.WEBHOOK_ALLOW_PRIVATE = originalWebhookAllowPrivate;
-  }
-  if (originalNodeEnv === undefined) {
-    delete process.env.NODE_ENV;
-  } else {
-    process.env.NODE_ENV = originalNodeEnv;
-  }
-  if (originalJwtSecret === undefined) {
-    delete process.env.JWT_SECRET;
-  } else {
-    process.env.JWT_SECRET = originalJwtSecret;
-  }
+  Object.assign(process.env, originalEnv);
 });
 
 describe('loadEnv audit checkpoint key', () => {
@@ -60,8 +53,6 @@ describe('loadEnv audit checkpoint key', () => {
 
 describe('loadEnv webhook config', () => {
   it('fails fast when WEBHOOK_SECRET_KEY is missing or not a base64 32-byte key', () => {
-    process.env.AUDIT_CHECKPOINT_KEY = 'k'.repeat(32);
-
     delete process.env.WEBHOOK_SECRET_KEY;
     expect(() => loadEnv()).toThrow(/WEBHOOK_SECRET_KEY/);
 
@@ -73,14 +64,11 @@ describe('loadEnv webhook config', () => {
   });
 
   it('accepts a base64-encoded 32-byte key', () => {
-    process.env.AUDIT_CHECKPOINT_KEY = 'k'.repeat(32);
     process.env.WEBHOOK_SECRET_KEY = TEST_WEBHOOK_SECRET_KEY;
     expect(loadEnv().webhookSecretKey).toBe(TEST_WEBHOOK_SECRET_KEY);
   });
 
   it('refuses to start in production when WEBHOOK_ALLOW_PRIVATE is true', () => {
-    process.env.AUDIT_CHECKPOINT_KEY = 'k'.repeat(32);
-    process.env.WEBHOOK_SECRET_KEY = TEST_WEBHOOK_SECRET_KEY;
     process.env.JWT_SECRET = 'production-jwt-secret-at-least-32-characters';
     process.env.NODE_ENV = 'production';
     process.env.WEBHOOK_ALLOW_PRIVATE = 'true';
@@ -89,5 +77,103 @@ describe('loadEnv webhook config', () => {
 
     process.env.NODE_ENV = 'development';
     expect(loadEnv().webhookAllowPrivate).toBe(true);
+  });
+});
+
+describe('loadEnv auth hardening config', () => {
+  it('defaults cookie SameSite to lax and Secure based on NODE_ENV', () => {
+    process.env.NODE_ENV = 'development';
+    const dev = loadEnv();
+    expect(dev.cookieSameSite).toBe('lax');
+    expect(dev.cookieSecure).toBe(false);
+
+    process.env.NODE_ENV = 'production';
+    process.env.JWT_SECRET = 'production-jwt-secret-at-least-32-characters';
+    const prod = loadEnv();
+    expect(prod.cookieSameSite).toBe('lax');
+    expect(prod.cookieSecure).toBe(true);
+  });
+
+  it('accepts explicit cookie settings and rejects invalid values', () => {
+    process.env.COOKIE_SAMESITE = 'strict';
+    process.env.COOKIE_SECURE = 'true';
+    const env = loadEnv();
+    expect(env.cookieSameSite).toBe('strict');
+    expect(env.cookieSecure).toBe(true);
+
+    process.env.COOKIE_SAMESITE = 'invalid';
+    expect(() => loadEnv()).toThrow(/COOKIE_SAMESITE/);
+
+    process.env.COOKIE_SAMESITE = 'lax';
+    process.env.COOKIE_SECURE = 'yes';
+    expect(() => loadEnv()).toThrow(/COOKIE_SECURE/);
+  });
+
+  it('refuses SameSite=none without Secure', () => {
+    process.env.COOKIE_SAMESITE = 'none';
+    process.env.COOKIE_SECURE = 'false';
+    expect(() => loadEnv()).toThrow(/COOKIE_SAMESITE=none requires COOKIE_SECURE=true/i);
+
+    process.env.COOKIE_SECURE = 'true';
+    expect(loadEnv().cookieSameSite).toBe('none');
+  });
+
+  it('validates WEB_ORIGIN as a single valid origin with no path', () => {
+    expect(loadEnv().webOrigin).toBe('http://localhost:3000');
+
+    process.env.WEB_ORIGIN = 'https://app.example.com';
+    expect(loadEnv().webOrigin).toBe('https://app.example.com');
+
+    for (const invalid of [
+      '*',
+      'http://localhost:3000,https://app.example.com',
+      'https://app.example.com/path',
+      'https://app.example.com/',
+      'https://app.example.com?x=1',
+      'not-a-url',
+      'ftp://app.example.com',
+      'https://user:pass@app.example.com',
+    ]) {
+      process.env.WEB_ORIGIN = invalid;
+      expect(() => loadEnv(), invalid).toThrow(/WEB_ORIGIN/);
+    }
+  });
+
+  it('parses TRUST_PROXY boolean or hop count', () => {
+    expect(loadEnv().trustProxy).toBe(false);
+
+    process.env.TRUST_PROXY = 'true';
+    expect(loadEnv().trustProxy).toBe(true);
+
+    process.env.TRUST_PROXY = '2';
+    expect(loadEnv().trustProxy).toBe(2);
+
+    process.env.TRUST_PROXY = '0';
+    expect(loadEnv().trustProxy).toBe(false);
+
+    process.env.TRUST_PROXY = 'yes';
+    expect(() => loadEnv()).toThrow(/TRUST_PROXY/);
+  });
+
+  it('requires JWT_SECRET to be at least 32 bytes and validates JWT claims env', () => {
+    process.env.JWT_SECRET = 'a'.repeat(31);
+    expect(() => loadEnv()).toThrow(/JWT_SECRET/);
+
+    process.env.JWT_SECRET = 'é'.repeat(16); // 16 chars, 32 UTF-8 bytes
+    const defaults = loadEnv();
+    expect(defaults.jwtIssuer).toBe('aegisflow-api');
+    expect(defaults.jwtAudience).toBe('aegisflow-web');
+    expect(defaults.jwtExpiresIn).toBe('8h');
+
+    process.env.JWT_ISSUER = 'custom-issuer';
+    process.env.JWT_AUDIENCE = 'custom-audience';
+    process.env.JWT_EXPIRES_IN = '15m';
+    const custom = loadEnv();
+    expect(custom.jwtIssuer).toBe('custom-issuer');
+    expect(custom.jwtAudience).toBe('custom-audience');
+    expect(custom.jwtExpiresIn).toBe('15m');
+
+    process.env.JWT_EXPIRES_IN = 'forever';
+    expect(() => loadEnv()).toThrow(/JWT_EXPIRES_IN/);
   });
 });
