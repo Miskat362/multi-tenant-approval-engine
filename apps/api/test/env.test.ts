@@ -16,7 +16,6 @@ beforeEach(() => {
   delete process.env.COOKIE_SAMESITE;
   delete process.env.COOKIE_SECURE;
   delete process.env.WEB_ORIGIN;
-  delete process.env.CORS_ORIGIN;
   delete process.env.TRUST_PROXY;
   delete process.env.JWT_ISSUER;
   delete process.env.JWT_AUDIENCE;

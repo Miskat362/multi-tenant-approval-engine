@@ -65,7 +65,7 @@ describe('cookie configuration', () => {
       webOrigin: WEB_ORIGIN,
       cookieSameSite: 'none',
       cookieSecure: true,
-      cookieMaxAgeSeconds: 3600,
+      jwtExpiresIn: '1h',
       db: fakeCredentialsDb({
         id: USER_ID,
         password_hash: passwordHash,

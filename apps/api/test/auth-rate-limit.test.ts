@@ -124,4 +124,33 @@ describe('auth route rate limiting', () => {
     expect(afterReset.statusCode).toBe(401);
     expect(afterReset.json().error.code).toBe('ERR_INVALID_CREDENTIALS');
   });
+
+  it('honors TRUST_PROXY hop count when deriving the client IP', async () => {
+    await app.close();
+    app = await buildApp({
+      skipDbStartupCheck: true,
+      jwtSecret: SECRET,
+      webOrigin: WEB_ORIGIN,
+      db: fakeEmptyDb,
+      trustProxy: 1,
+    });
+
+    const requestFrom = (ip: string) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        headers: { origin: WEB_ORIGIN, 'x-forwarded-for': ip },
+        payload: { password: 'Password123!' },
+      });
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const res = await requestFrom('203.0.113.10');
+      expect(res.statusCode).toBe(400);
+    }
+    const blocked = await requestFrom('203.0.113.10');
+    expect(blocked.statusCode).toBe(429);
+
+    const otherIp = await requestFrom('203.0.113.20');
+    expect(otherIp.statusCode).toBe(400);
+  });
 });
