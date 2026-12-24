@@ -19,6 +19,8 @@ import { makeTenantExecutor, type LoadTenantContextFn } from '../plugins/rbac';
 
 export interface AuditRoutesDeps {
   jwtSecret: string;
+  jwtIssuer?: string;
+  jwtAudience?: string;
   auditCheckpointKey: string;
   db?: DbInstance;
   loadTenantContextFn?: LoadTenantContextFn;
@@ -42,7 +44,10 @@ export async function registerAuditRoutes(
   app: FastifyInstance,
   deps: AuditRoutesDeps,
 ): Promise<void> {
-  const authenticate = makeAuthenticateHook(deps.jwtSecret);
+  const authenticate = makeAuthenticateHook(deps.jwtSecret, {
+    issuer: deps.jwtIssuer,
+    audience: deps.jwtAudience,
+  });
   const withAuthorizedTenantTx = makeTenantExecutor({
     db: deps.db,
     loadTenantContextFn: deps.loadTenantContextFn,

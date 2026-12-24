@@ -6,9 +6,15 @@ async function start(): Promise<void> {
   const env = loadEnv();
   const app = await buildApp({
     jwtSecret: env.jwtSecret,
+    jwtIssuer: env.jwtIssuer,
+    jwtAudience: env.jwtAudience,
+    jwtExpiresIn: env.jwtExpiresIn,
     webhookSecretKey: env.webhookSecretKey,
-    corsOrigin: env.corsOrigin,
-    isProduction: env.isProduction,
+    webOrigin: env.webOrigin,
+    cookieSameSite: env.cookieSameSite,
+    cookieSecure: env.cookieSecure,
+    trustProxy: env.trustProxy,
+    authIpRateLimitMax: env.authIpRateLimitMax,
   });
 
   const shutdown = async (): Promise<void> => {

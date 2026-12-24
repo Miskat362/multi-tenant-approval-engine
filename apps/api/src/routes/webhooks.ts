@@ -23,7 +23,10 @@ export async function registerWebhooksRoutes(
   app: FastifyInstance,
   deps: WebhooksRoutesDeps,
 ): Promise<void> {
-  const authenticate = makeAuthenticateHook(deps.jwtSecret);
+  const authenticate = makeAuthenticateHook(deps.jwtSecret, {
+    issuer: deps.jwtIssuer,
+    audience: deps.jwtAudience,
+  });
   const withAuthorizedTenantTx = makeTenantExecutor({
     db: deps.db,
     loadTenantContextFn: deps.loadTenantContextFn,
