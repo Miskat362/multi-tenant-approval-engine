@@ -125,7 +125,34 @@ describe('auth route rate limiting', () => {
     expect(afterReset.json().error.code).toBe('ERR_INVALID_CREDENTIALS');
   });
 
-  it('honors TRUST_PROXY hop count when deriving the client IP', async () => {
+  it('ignores client-supplied X-Forwarded-For when TRUST_PROXY is unset/0', async () => {
+    await app.close();
+    app = await buildApp({
+      skipDbStartupCheck: true,
+      jwtSecret: SECRET,
+      webOrigin: WEB_ORIGIN,
+      db: fakeEmptyDb,
+      trustProxy: false,
+    });
+
+    const requestWithForwardedIp = (index: number) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        headers: { origin: WEB_ORIGIN, 'x-forwarded-for': `198.51.100.${index}` },
+        payload: { email: 'spoofed@example.com' },
+      });
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const res = await requestWithForwardedIp(attempt + 1);
+      expect(res.statusCode).toBe(400);
+    }
+    const blocked = await requestWithForwardedIp(99);
+    expect(blocked.statusCode).toBe(429);
+    expect(blocked.json().error.code).toBe('ERR_RATE_LIMITED');
+  });
+
+  it('uses only the last proxy-appended X-Forwarded-For hop when TRUST_PROXY=1', async () => {
     await app.close();
     app = await buildApp({
       skipDbStartupCheck: true,
@@ -135,22 +162,51 @@ describe('auth route rate limiting', () => {
       trustProxy: 1,
     });
 
-    const requestFrom = (ip: string) =>
+    const requestWithForwardedChain = (spoofedLeftHop: string, proxyAppendedHop: string) =>
       app.inject({
         method: 'POST',
         url: '/api/v1/auth/login',
-        headers: { origin: WEB_ORIGIN, 'x-forwarded-for': ip },
-        payload: { password: 'Password123!' },
+        headers: {
+          origin: WEB_ORIGIN,
+          'x-forwarded-for': `${spoofedLeftHop}, ${proxyAppendedHop}`,
+        },
+        payload: { email: 'proxy@example.com' },
       });
 
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      const res = await requestFrom('203.0.113.10');
+      const res = await requestWithForwardedChain(`10.0.0.${attempt + 1}`, '203.0.113.55');
       expect(res.statusCode).toBe(400);
     }
-    const blocked = await requestFrom('203.0.113.10');
-    expect(blocked.statusCode).toBe(429);
 
-    const otherIp = await requestFrom('203.0.113.20');
-    expect(otherIp.statusCode).toBe(400);
+    const sameLastHopDifferentLeft = await requestWithForwardedChain(
+      '10.0.0.99',
+      '203.0.113.55',
+    );
+    expect(sameLastHopDifferentLeft.statusCode).toBe(429);
+
+    const differentLastHop = await requestWithForwardedChain('10.0.0.1', '203.0.113.66');
+    expect(differentLastHop.statusCode).toBe(400);
+  });
+
+  it('applies a looser 30/min IP-only limit across rotating emails on login', async () => {
+    for (let attempt = 1; attempt <= 30; attempt += 1) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        headers: { origin: WEB_ORIGIN },
+        payload: { email: `rotating-${attempt}@example.com` },
+      });
+      expect(res.statusCode).toBe(400);
+    }
+
+    const blocked = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      headers: { origin: WEB_ORIGIN },
+      payload: { email: 'rotating-31@example.com' },
+    });
+    expect(blocked.statusCode).toBe(429);
+    expect(blocked.json().error.code).toBe('ERR_RATE_LIMITED');
+    expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0);
   });
 });

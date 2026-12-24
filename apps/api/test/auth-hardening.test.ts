@@ -263,6 +263,7 @@ describe('CSRF protection', () => {
 
       for (const headers of [
         { cookie: cookieHeader(token), origin: 'https://evil.example' },
+        { cookie: cookieHeader(token), origin: 'null' },
         { cookie: cookieHeader(token) },
       ]) {
         const blocked = await app.inject({
@@ -274,6 +275,94 @@ describe('CSRF protection', () => {
         expect(blocked.statusCode).toBe(403);
         expect(blocked.json().error.code).toBe('ERR_CSRF');
       }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('rejects Origin null and host-prefix lookalike Origin/Referer with exact origin checks', async () => {
+    const origin = 'https://app.example.com';
+    const app = await buildApp({
+      skipDbStartupCheck: true,
+      jwtSecret: SECRET,
+      webOrigin: origin,
+    });
+    try {
+      const attempts: InjectOptions[] = [
+        { headers: { origin: 'null' } },
+        { headers: { origin: `${origin}.evil.com` } },
+        { headers: { referer: `${origin}.evil.com/login` } },
+      ];
+      for (const attempt of attempts) {
+        for (const url of ['/api/v1/auth/login', '/api/v1/auth/register']) {
+          const res = await app.inject({
+            method: 'POST',
+            url,
+            headers: attempt.headers,
+            payload: { email: 'user@example.com' },
+          });
+          expect(res.statusCode).toBe(403);
+          expect(res.json().error.code).toBe('ERR_CSRF');
+        }
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('accepts a matching Referer origin with a deep path when Origin is absent', async () => {
+    const app = await createApp();
+    const token = await signAccessToken(
+      { sub: USER_ID, activeTenantId: TENANT_ID },
+      SECRET,
+    );
+    try {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/switch-tenant',
+        headers: {
+          cookie: cookieHeader(token),
+          referer: `${WEB_ORIGIN}/org/acme/requests/123?tab=details`,
+        },
+        payload: { tenantId: TENANT_ID },
+      });
+      expect(res.statusCode).toBe(200);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('does not exempt a cookie request when the Bearer header is invalid', async () => {
+    const app = await createApp();
+    const token = await signAccessToken(
+      { sub: USER_ID, activeTenantId: TENANT_ID },
+      SECRET,
+    );
+    try {
+      const invalidBearer = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/switch-tenant',
+        headers: {
+          cookie: cookieHeader(token),
+          authorization: 'Bearer not-a-valid-jwt',
+          origin: 'https://evil.example',
+        },
+        payload: { tenantId: TENANT_ID },
+      });
+      expect(invalidBearer.statusCode).toBe(403);
+      expect(invalidBearer.json().error.code).toBe('ERR_CSRF');
+
+      const validBearer = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/switch-tenant',
+        headers: {
+          cookie: cookieHeader(token),
+          authorization: `Bearer ${token}`,
+          origin: 'https://evil.example',
+        },
+        payload: { tenantId: TENANT_ID },
+      });
+      expect(validBearer.statusCode).toBe(200);
     } finally {
       await app.close();
     }

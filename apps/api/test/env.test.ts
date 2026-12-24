@@ -17,6 +17,7 @@ beforeEach(() => {
   delete process.env.COOKIE_SECURE;
   delete process.env.WEB_ORIGIN;
   delete process.env.TRUST_PROXY;
+  delete process.env.AUTH_IP_RATE_LIMIT_MAX;
   delete process.env.JWT_ISSUER;
   delete process.env.JWT_AUDIENCE;
   delete process.env.JWT_EXPIRES_IN;
@@ -138,11 +139,8 @@ describe('loadEnv auth hardening config', () => {
     }
   });
 
-  it('parses TRUST_PROXY boolean or hop count', () => {
+  it('parses TRUST_PROXY hop count or CIDR list and rejects unsafe true', () => {
     expect(loadEnv().trustProxy).toBe(false);
-
-    process.env.TRUST_PROXY = 'true';
-    expect(loadEnv().trustProxy).toBe(true);
 
     process.env.TRUST_PROXY = '2';
     expect(loadEnv().trustProxy).toBe(2);
@@ -150,8 +148,28 @@ describe('loadEnv auth hardening config', () => {
     process.env.TRUST_PROXY = '0';
     expect(loadEnv().trustProxy).toBe(false);
 
-    process.env.TRUST_PROXY = 'yes';
-    expect(() => loadEnv()).toThrow(/TRUST_PROXY/);
+    process.env.TRUST_PROXY = '10.0.0.0/8, 192.168.1.0/24';
+    expect(loadEnv().trustProxy).toBe('10.0.0.0/8, 192.168.1.0/24');
+
+    process.env.TRUST_PROXY = 'loopback';
+    expect(loadEnv().trustProxy).toBe('loopback');
+
+    for (const invalid of ['true', 'yes', '-1', '1.5', '10.0.0.0/33', 'not-an-ip']) {
+      process.env.TRUST_PROXY = invalid;
+      expect(() => loadEnv(), invalid).toThrow(/TRUST_PROXY/);
+    }
+  });
+
+  it('loads AUTH_IP_RATE_LIMIT_MAX with a default of 30 req/min', () => {
+    expect(loadEnv().authIpRateLimitMax).toBe(30);
+
+    process.env.AUTH_IP_RATE_LIMIT_MAX = '45';
+    expect(loadEnv().authIpRateLimitMax).toBe(45);
+
+    for (const invalid of ['0', '-1', '1.5', 'abc']) {
+      process.env.AUTH_IP_RATE_LIMIT_MAX = invalid;
+      expect(() => loadEnv(), invalid).toThrow(/AUTH_IP_RATE_LIMIT_MAX/);
+    }
   });
 
   it('requires JWT_SECRET to be at least 32 bytes and validates JWT claims env', () => {

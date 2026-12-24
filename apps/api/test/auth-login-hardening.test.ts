@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { DbInstance } from '@approval-engine/db';
 import { buildApp } from '../src/app';
-import { hashPassword } from '../src/lib/auth';
+import { getDummyPasswordHash, hashPassword } from '../src/lib/auth';
 
 const SECRET = 'test-jwt-secret-must-be-at-least-32-chars';
 const WEB_ORIGIN = process.env.WEB_ORIGIN ?? 'http://localhost:3000';
@@ -11,8 +11,6 @@ const USER_ID = '11111111-1111-4111-8111-111111111111';
 const TENANT_ID = '22222222-2222-4222-8222-222222222222';
 const ROLE_ID = '33333333-3333-4333-8333-333333333333';
 const OTHER_TENANT_ID = '99999999-9999-4999-8999-999999999999';
-const EXPECTED_DUMMY_HASH =
-  '$argon2id$v=19$m=65536,t=3,p=4$vtjhCkDHH7roMQaMYgkXxA$kPXPjzbatPmFQCUX8A9QLuvg0OXdrEbyAN2LGWLaLNI';
 
 const ACTIVE_MEMBERSHIP = {
   tenantId: TENANT_ID,
@@ -50,9 +48,11 @@ async function login(
 
 describe('login enumeration and timing hardening', () => {
   let passwordHash: string;
+  let dummyPasswordHash: string;
 
   beforeAll(async () => {
     passwordHash = await hashPassword('Password123!');
+    dummyPasswordHash = await getDummyPasswordHash();
   });
 
   afterEach(() => {
@@ -99,7 +99,7 @@ describe('login enumeration and timing hardening', () => {
       expect(res.json().error.code).toBe('ERR_INVALID_CREDENTIALS');
       expect(res.json().error.message).toBe('Invalid email or password');
       expect(verifySpy).toHaveBeenCalledTimes(1);
-      expect(verifySpy.mock.calls[0]?.[0]).toBe(EXPECTED_DUMMY_HASH);
+      expect(verifySpy.mock.calls[0]?.[0]).toBe(dummyPasswordHash);
       expect(verifySpy.mock.calls[0]?.[1]).toBe('SomePassword123!');
     } finally {
       await app.close();
@@ -128,7 +128,7 @@ describe('login enumeration and timing hardening', () => {
       expect(res.json().error.code).toBe('ERR_INVALID_CREDENTIALS');
       expect(res.json().error.message).toBe('Invalid email or password');
       expect(verifySpy).toHaveBeenCalledTimes(1);
-      expect(verifySpy.mock.calls[0]?.[0]).toBe(EXPECTED_DUMMY_HASH);
+      expect(verifySpy.mock.calls[0]?.[0]).toBe(dummyPasswordHash);
     } finally {
       await app.close();
     }
@@ -153,9 +153,18 @@ describe('login enumeration and timing hardening', () => {
       expect(res.json().error.code).toBe('ERR_INVALID_CREDENTIALS');
       expect(res.json().error.message).toBe('Invalid email or password');
       expect(verifySpy).toHaveBeenCalledTimes(1);
-      expect(verifySpy.mock.calls[0]?.[0]).toBe(EXPECTED_DUMMY_HASH);
+      expect(verifySpy.mock.calls[0]?.[0]).toBe(dummyPasswordHash);
     } finally {
       await app.close();
     }
+  });
+
+  it('generates the dummy hash at startup with the same Argon2 parameters as a fresh user hash', async () => {
+    const freshUserHash = await hashPassword('FreshUserPassword123!');
+    const parameters = (hash: string) => hash.split('$').slice(1, 4).join('$');
+
+    expect(parameters(dummyPasswordHash)).toBe(parameters(freshUserHash));
+    expect(dummyPasswordHash).not.toBe(freshUserHash);
+    expect(getDummyPasswordHash()).toBe(getDummyPasswordHash());
   });
 });
