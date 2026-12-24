@@ -4,8 +4,8 @@ import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import { ZodError } from 'zod';
 import type { DbInstance, UserTenantSummary } from '@approval-engine/db';
-import { loadEnv, validateWebOrigin, type CookieSameSite } from './env';
-import { jwtExpirySeconds } from './lib/auth';
+import { loadEnv, validateWebOrigin, type CookieSameSite, type TrustProxyConfig } from './env';
+import { getDummyPasswordHash, jwtExpirySeconds } from './lib/auth';
 import { AppError, getPgErrorCode } from './lib/errors';
 import { makeCsrfHook } from './plugins/csrf';
 import type { LoadTenantContextFn } from './plugins/rbac';
@@ -27,7 +27,8 @@ export interface AppDeps {
   webOrigin?: string;
   cookieSameSite?: CookieSameSite;
   cookieSecure?: boolean;
-  trustProxy?: boolean | number;
+  trustProxy?: TrustProxyConfig;
+  authIpRateLimitMax?: number;
   isProduction?: boolean;
   db?: DbInstance;
   getUserTenantsFn?: (userId: string) => Promise<UserTenantSummary[]>;
@@ -54,10 +55,13 @@ export async function buildApp(deps: AppDeps = {}): Promise<FastifyInstance> {
     throw new Error('COOKIE_SAMESITE=none requires COOKIE_SECURE=true');
   }
   const trustProxy = deps.trustProxy ?? env.trustProxy;
+  const authIpRateLimitMax = deps.authIpRateLimitMax ?? env.authIpRateLimitMax;
   const trustProxyOption =
     typeof trustProxy === 'number'
       ? (_address: string, hop: number): boolean => hop < trustProxy
       : trustProxy;
+
+  await getDummyPasswordHash();
 
   const app = Fastify({
     trustProxy: trustProxyOption,
@@ -81,7 +85,10 @@ export async function buildApp(deps: AppDeps = {}): Promise<FastifyInstance> {
         retryAfterSeconds: Math.ceil(context.ttl / 1000),
       }),
   });
-  app.addHook('onRequest', makeCsrfHook(webOrigin));
+  app.addHook(
+    'onRequest',
+    makeCsrfHook(webOrigin, jwtSecret, { issuer: jwtIssuer, audience: jwtAudience }),
+  );
 
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof ZodError) {
@@ -147,6 +154,7 @@ export async function buildApp(deps: AppDeps = {}): Promise<FastifyInstance> {
     cookieSameSite,
     cookieSecure,
     cookieMaxAgeSeconds,
+    authIpRateLimitMax,
     db: deps.db,
     getUserTenantsFn: deps.getUserTenantsFn,
   });

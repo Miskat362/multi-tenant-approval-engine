@@ -47,6 +47,7 @@ jobs:
       COOKIE_SAMESITE: lax
       COOKIE_SECURE: "false"
       TRUST_PROXY: "false"
+      AUTH_IP_RATE_LIMIT_MAX: "30"
       AUDIT_CHECKPOINT_KEY: ci-only-audit-checkpoint-key-at-least-32-bytes
       AUDIT_CHECKPOINT_INTERVAL_MS: 60000
       OUTBOX_LEASE_MS: 300000

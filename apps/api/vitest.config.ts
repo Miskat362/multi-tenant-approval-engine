@@ -12,6 +12,7 @@ export default defineConfig({
       COOKIE_SAMESITE: 'lax',
       COOKIE_SECURE: 'false',
       TRUST_PROXY: 'false',
+      AUTH_IP_RATE_LIMIT_MAX: '30',
     },
   },
 });

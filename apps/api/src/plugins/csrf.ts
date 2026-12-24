@@ -1,5 +1,5 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { AUTH_COOKIE_NAME } from '../lib/auth';
+import { AUTH_COOKIE_NAME, verifyAccessToken, type JwtConfig } from '../lib/auth';
 import { AppError } from '../lib/errors';
 import { getBearerToken } from './auth';
 
@@ -22,7 +22,11 @@ function getRequestOrigin(request: FastifyRequest): string | null {
   }
 }
 
-export function makeCsrfHook(webOrigin: string) {
+export function makeCsrfHook(
+  webOrigin: string,
+  jwtSecret: string,
+  jwtOptions?: Partial<JwtConfig>,
+) {
   return async function csrfProtection(
     request: FastifyRequest,
     _reply: FastifyReply,
@@ -33,11 +37,21 @@ export function makeCsrfHook(webOrigin: string) {
 
     const path = request.url.split('?')[0] ?? '';
     const setsAuthCookie = COOKIE_SETTER_PATHS.has(path);
-    const usesCookie = Boolean(request.cookies?.[AUTH_COOKIE_NAME]);
-    const usesBearer = getBearerToken(request) !== null;
+    if (!setsAuthCookie) {
+      const usesCookie = Boolean(request.cookies?.[AUTH_COOKIE_NAME]);
+      if (!usesCookie) {
+        return;
+      }
 
-    if (!setsAuthCookie && (!usesCookie || usesBearer)) {
-      return;
+      const bearer = getBearerToken(request);
+      if (bearer) {
+        try {
+          await verifyAccessToken(bearer, jwtSecret, jwtOptions);
+          return;
+        } catch {
+          // An invalid Bearer header must not exempt a cookie-authenticated request.
+        }
+      }
     }
 
     if (getRequestOrigin(request) !== webOrigin) {

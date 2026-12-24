@@ -65,7 +65,7 @@ A portfolio-grade enterprise SaaS platform for company expense & procurement app
 - **API & Worker (Render / Fly.io / Railway):** Deploy `apps/api` (`pnpm --filter @approval-engine/api start`) and `apps/worker` (`pnpm --filter @approval-engine/worker start`).
   - Set `WEB_ORIGIN` to the exact web origin (no path or trailing slash); CORS allows credentials only for that origin and CSRF checks require it.
   - If web and API are on different sites (for example Vercel + Render), set `COOKIE_SAMESITE=none` together with `COOKIE_SECURE=true` so the HTTP-only auth cookie is stored and sent cross-site; same-site deployments can keep `COOKIE_SAMESITE=lax`. Auth cookies are always `HttpOnly` with `Path=/`.
-  - On Render (or any reverse proxy), set `TRUST_PROXY=1` (or the proxy hop count) so rate limiting sees real client IPs. `JWT_EXPIRES_IN` defaults to `8h`.
+  - On Render (or any reverse proxy), set `TRUST_PROXY=1` (positive hop count; recommended on Render; bare `true` is rejected) or a comma-separated CIDR list so rate limiting sees real client IPs while only trusting proxy-appended hops. Login/register are limited to 5 req/min per IP+email plus 30 req/min per IP (`AUTH_IP_RATE_LIMIT_MAX`). `JWT_EXPIRES_IN` defaults to `8h`.
 - **Web (Vercel):** Deploy `apps/web` with `NEXT_PUBLIC_API_URL` pointing to your API URL.
 
 ## Documentation

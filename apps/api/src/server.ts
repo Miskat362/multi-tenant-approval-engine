@@ -14,6 +14,7 @@ async function start(): Promise<void> {
     cookieSameSite: env.cookieSameSite,
     cookieSecure: env.cookieSecure,
     trustProxy: env.trustProxy,
+    authIpRateLimitMax: env.authIpRateLimitMax,
   });
 
   const shutdown = async (): Promise<void> => {

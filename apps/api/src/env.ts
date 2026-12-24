@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { parseWebhookSecretKey } from '@approval-engine/shared/server';
 import {
   DEFAULT_JWT_AUDIENCE,
@@ -7,6 +8,7 @@ import {
 } from './lib/auth';
 
 export type CookieSameSite = 'lax' | 'strict' | 'none';
+export type TrustProxyConfig = false | number | string;
 
 export interface ApiEnv {
   port: number;
@@ -21,7 +23,8 @@ export interface ApiEnv {
   webOrigin: string;
   cookieSameSite: CookieSameSite;
   cookieSecure: boolean;
-  trustProxy: boolean | number;
+  trustProxy: TrustProxyConfig;
+  authIpRateLimitMax: number;
   isProduction: boolean;
 }
 
@@ -60,20 +63,64 @@ function parseBooleanEnv(name: string, raw: string): boolean {
   throw new Error(`${name} must be true or false`);
 }
 
-function parseTrustProxy(raw: string | undefined): boolean | number {
+const TRUST_PROXY_NAMED_RANGES = new Set(['loopback', 'linklocal', 'uniquelocal']);
+
+function isValidTrustProxyEntry(entry: string): boolean {
+  if (TRUST_PROXY_NAMED_RANGES.has(entry)) {
+    return true;
+  }
+  const slash = entry.indexOf('/');
+  const address = slash === -1 ? entry : entry.slice(0, slash);
+  const version = isIP(address);
+  if (version === 0) {
+    return false;
+  }
+  if (slash === -1) {
+    return true;
+  }
+  const prefix = entry.slice(slash + 1);
+  if (!/^\d+$/.test(prefix)) {
+    return false;
+  }
+  const prefixLength = Number(prefix);
+  return prefixLength >= 0 && prefixLength <= (version === 6 ? 128 : 32);
+}
+
+function parseTrustProxy(raw: string | undefined): TrustProxyConfig {
   if (raw === undefined || raw === 'false') {
     return false;
   }
-  if (raw === 'true') {
-    return true;
+  const value = raw.trim();
+  if (value === 'true') {
+    throw new Error(
+      'TRUST_PROXY must be false, a positive hop count, or a CIDR list (do not use true)',
+    );
   }
-  if (/^\d+$/.test(raw)) {
-    const hops = Number(raw);
+  if (/^\d+$/.test(value)) {
+    const hops = Number(value);
     if (Number.isSafeInteger(hops)) {
       return hops === 0 ? false : hops;
     }
   }
-  throw new Error('TRUST_PROXY must be true, false, or a non-negative hop count');
+  const entries = value.split(',').map((entry) => entry.trim());
+  if (entries.length === 0 || entries.some((entry) => !entry || !isValidTrustProxyEntry(entry))) {
+    throw new Error(
+      'TRUST_PROXY must be false, a positive hop count, or a comma-separated CIDR list',
+    );
+  }
+  return entries.join(', ');
+}
+
+function parsePositiveIntEnv(name: string, raw: string | undefined, fallback: number): number {
+  const value = raw === undefined ? String(fallback) : raw.trim();
+  if (!/^\d+$/.test(value)) {
+    throw new Error(`${name} must be a positive integer`);
+  }
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new Error(`${name} must be a positive integer`);
+  }
+  return parsed;
 }
 
 function parseNonEmptyEnv(name: string, raw: string | undefined, fallback: string): string {
@@ -133,6 +180,11 @@ export function loadEnv(): ApiEnv {
     throw new Error('COOKIE_SAMESITE=none requires COOKIE_SECURE=true');
   }
   const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
+  const authIpRateLimitMax = parsePositiveIntEnv(
+    'AUTH_IP_RATE_LIMIT_MAX',
+    process.env.AUTH_IP_RATE_LIMIT_MAX,
+    30,
+  );
 
   return {
     port: Number(process.env.API_PORT ?? '4000'),
@@ -148,6 +200,7 @@ export function loadEnv(): ApiEnv {
     cookieSameSite,
     cookieSecure,
     trustProxy,
+    authIpRateLimitMax,
     isProduction,
   };
 }

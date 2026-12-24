@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
   eq,
   getRuntimeDb,
@@ -17,7 +17,7 @@ import {
 import { LoginSchema, PERMISSIONS, RegisterSchema, SwitchTenantSchema } from '@approval-engine/shared';
 import type { CookieSameSite } from '../env';
 import {
-  DUMMY_PASSWORD_HASH,
+  getDummyPasswordHash,
   hashPassword,
   signAccessToken,
   verifyPassword,
@@ -37,6 +37,7 @@ export interface AuthRoutesDeps {
   cookieSameSite: CookieSameSite;
   cookieSecure: boolean;
   cookieMaxAgeSeconds: number;
+  authIpRateLimitMax: number;
   db?: DbInstance;
   getUserTenantsFn?: (userId: string) => Promise<UserTenantSummary[]>;
 }
@@ -61,9 +62,31 @@ function authRateLimitConfig() {
     rateLimit: {
       max: 5,
       timeWindow: '1 minute',
-      hook: 'preValidation' as const,
+      hook: 'preHandler' as const,
       keyGenerator: authRateLimitKey,
     },
+  };
+}
+
+function makeIpRateLimitPreHandler(app: FastifyInstance, max: number) {
+  const checkIpLimit = app.createRateLimit({
+    max,
+    timeWindow: '1 minute',
+    keyGenerator: (request) => request.ip,
+  });
+
+  return async function ipRateLimitPreHandler(
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<void> {
+    const result = await checkIpLimit(request);
+    if (result.isAllowed || !result.isExceeded) {
+      return;
+    }
+    reply.header('retry-after', result.ttlInSeconds);
+    throw new AppError(429, 'ERR_RATE_LIMITED', 'Too many requests', {
+      retryAfterSeconds: result.ttlInSeconds,
+    });
   };
 }
 
@@ -86,10 +109,11 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
     maxAgeSeconds: deps.cookieMaxAgeSeconds,
   };
   const authenticate = makeAuthenticateHook(deps.jwtSecret, jwtOptions);
+  const ipRateLimitPreHandler = makeIpRateLimitPreHandler(app, deps.authIpRateLimitMax);
 
   app.post(
     '/api/v1/auth/register',
-    { config: authRateLimitConfig() },
+    { preHandler: [ipRateLimitPreHandler], config: authRateLimitConfig() },
     async (request, reply) => {
       const body = RegisterSchema.parse(request.body);
       const db = resolveDb();
@@ -192,7 +216,7 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
 
   app.post(
     '/api/v1/auth/login',
-    { config: authRateLimitConfig() },
+    { preHandler: [ipRateLimitPreHandler], config: authRateLimitConfig() },
     async (request, reply) => {
       const body = LoginSchema.parse(request.body);
       const db = resolveDb();
@@ -204,9 +228,10 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
         full_name: string;
       }>(sql`SELECT id, password_hash, full_name FROM get_user_credentials_by_email(${email}::text)`);
       const row = credentials.rows[0];
+      const dummyPasswordHash = await getDummyPasswordHash();
 
       if (!row) {
-        await verifyPassword(DUMMY_PASSWORD_HASH, body.password);
+        await verifyPassword(dummyPasswordHash, body.password);
         throw invalidCredentials();
       }
 
@@ -217,7 +242,7 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
         : activeMemberships[0];
 
       if (!selected) {
-        await verifyPassword(DUMMY_PASSWORD_HASH, body.password);
+        await verifyPassword(dummyPasswordHash, body.password);
         throw invalidCredentials();
       }
 

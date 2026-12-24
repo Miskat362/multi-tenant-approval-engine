@@ -27,8 +27,8 @@ All endpoints return JSON. Tenant-scoped routes require authentication via HTTP-
 ## Health & Authentication
 
 - `GET /health` → `200 { "status": "ok" }`
-- `POST /api/v1/auth/register` — Creates user + organization + default `Org Admin` & `Employee` roles + membership. Body: `{ email, password, fullName, organizationName }`. Rate limited to 5 req/min per IP + lowercased email; requires matching `Origin`/`Referer` (`WEB_ORIGIN`). Returns `409 ERR_EMAIL_EXISTS` on duplicate email.
-- `POST /api/v1/auth/login` — Verifies Argon2id password and sets active tenant JWT. Body: `{ email, password, tenantId? }`. Rate limited to 5 req/min per IP + lowercased email; requires matching `Origin`/`Referer`; all failures return generic `401 ERR_INVALID_CREDENTIALS`.
+- `POST /api/v1/auth/register` — Creates user + organization + default `Org Admin` & `Employee` roles + membership. Body: `{ email, password, fullName, organizationName }`. Rate limited to 5 req/min per IP + lowercased email plus 30 req/min per IP (`AUTH_IP_RATE_LIMIT_MAX`, default 30); requires matching `Origin`/`Referer` (`WEB_ORIGIN`). Returns `409 ERR_EMAIL_EXISTS` on duplicate email.
+- `POST /api/v1/auth/login` — Verifies Argon2id password and sets active tenant JWT. Body: `{ email, password, tenantId? }`. Rate limited to 5 req/min per IP + lowercased email plus 30 req/min per IP (`AUTH_IP_RATE_LIMIT_MAX`, default 30); requires matching `Origin`/`Referer`; all failures return generic `401 ERR_INVALID_CREDENTIALS`.
 - `POST /api/v1/auth/switch-tenant` — Re-issues JWT for another active organization membership. Body: `{ tenantId }`.
 - `GET /api/v1/auth/me` — Returns `{ user, activeTenantId, memberships, activePermissions }`.
 - `POST /api/v1/auth/logout` — Clears session cookie with the same attributes used when setting it.

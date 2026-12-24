@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import argon2 from 'argon2';
 import { SignJWT, jwtVerify } from 'jose';
 
@@ -22,11 +23,6 @@ export const DEFAULT_JWT_CONFIG: JwtConfig = {
   audience: DEFAULT_JWT_AUDIENCE,
   expiresIn: DEFAULT_JWT_EXPIRES_IN,
 };
-
-// Precomputed Argon2id hash (same default parameters as hashPassword) used to equalize
-// login failure timing for unknown emails and missing/suspended memberships.
-export const DUMMY_PASSWORD_HASH =
-  '$argon2id$v=19$m=65536,t=3,p=4$vtjhCkDHH7roMQaMYgkXxA$kPXPjzbatPmFQCUX8A9QLuvg0OXdrEbyAN2LGWLaLNI';
 
 export function jwtExpirySeconds(expiresIn: string): number {
   const match = /^(\d+)([smhd])$/.exec(expiresIn);
@@ -57,6 +53,15 @@ function resolveJwtConfig(options?: Partial<JwtConfig>): JwtConfig {
 
 export async function hashPassword(plain: string): Promise<string> {
   return argon2.hash(plain, { type: argon2.argon2id });
+}
+
+let dummyPasswordHashPromise: Promise<string> | undefined;
+
+// Generated once at startup using the exact same hashing function/parameters as real
+// passwords, with a random plaintext, and reused to equalize login failure timing.
+export function getDummyPasswordHash(): Promise<string> {
+  dummyPasswordHashPromise ??= hashPassword(randomBytes(32).toString('hex'));
+  return dummyPasswordHashPromise;
 }
 
 export async function verifyPassword(hash: string, plain: string): Promise<boolean> {
