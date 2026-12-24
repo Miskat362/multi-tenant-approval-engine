@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import {
   eq,
   getRuntimeDb,
@@ -15,13 +15,28 @@ import {
   type UserTenantSummary,
 } from '@approval-engine/db';
 import { LoginSchema, PERMISSIONS, RegisterSchema, SwitchTenantSchema } from '@approval-engine/shared';
-import { hashPassword, signAccessToken, verifyPassword, AUTH_COOKIE_NAME } from '../lib/auth';
+import type { CookieSameSite } from '../env';
+import {
+  DUMMY_PASSWORD_HASH,
+  hashPassword,
+  signAccessToken,
+  verifyPassword,
+} from '../lib/auth';
 import { AppError } from '../lib/errors';
-import { makeAuthenticateHook, setAuthCookie } from '../plugins/auth';
+import {
+  clearAuthCookie,
+  makeAuthenticateHook,
+  setAuthCookie,
+} from '../plugins/auth';
 
 export interface AuthRoutesDeps {
   jwtSecret: string;
-  isProduction: boolean;
+  jwtIssuer?: string;
+  jwtAudience?: string;
+  jwtExpiresIn?: string;
+  cookieSameSite: CookieSameSite;
+  cookieSecure: boolean;
+  cookieMaxAgeSeconds: number;
   db?: DbInstance;
   getUserTenantsFn?: (userId: string) => Promise<UserTenantSummary[]>;
 }
@@ -35,154 +50,197 @@ function toSlug(orgName: string): string {
   return `${base || 'org'}-${randomBytes(3).toString('hex')}`;
 }
 
+function authRateLimitKey(request: FastifyRequest): string {
+  const body = request.body as { email?: unknown } | undefined;
+  const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+  return email ? `${request.ip}:${email}` : request.ip;
+}
+
+function authRateLimitConfig() {
+  return {
+    rateLimit: {
+      max: 5,
+      timeWindow: '1 minute',
+      hook: 'preValidation' as const,
+      keyGenerator: authRateLimitKey,
+    },
+  };
+}
+
+function invalidCredentials(): AppError {
+  return new AppError(401, 'ERR_INVALID_CREDENTIALS', 'Invalid email or password');
+}
+
 export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): Promise<void> {
   const resolveDb = (): DbInstance => deps.db ?? getRuntimeDb();
   const listTenants = (userId: string): Promise<UserTenantSummary[]> =>
     deps.getUserTenantsFn ? deps.getUserTenantsFn(userId) : getUserTenants(userId, resolveDb());
-  const authenticate = makeAuthenticateHook(deps.jwtSecret);
+  const jwtOptions = {
+    issuer: deps.jwtIssuer,
+    audience: deps.jwtAudience,
+    expiresIn: deps.jwtExpiresIn,
+  };
+  const cookieConfig = {
+    sameSite: deps.cookieSameSite,
+    secure: deps.cookieSecure,
+    maxAgeSeconds: deps.cookieMaxAgeSeconds,
+  };
+  const authenticate = makeAuthenticateHook(deps.jwtSecret, jwtOptions);
 
-  app.post('/api/v1/auth/register', async (request, reply) => {
-    const body = RegisterSchema.parse(request.body);
-    const db = resolveDb();
+  app.post(
+    '/api/v1/auth/register',
+    { config: authRateLimitConfig() },
+    async (request, reply) => {
+      const body = RegisterSchema.parse(request.body);
+      const db = resolveDb();
 
-    const existing = await db
-      .select({ id: users.id })
-      .from(users)
-      .where(eq(users.email, body.email.toLowerCase()))
-      .limit(1);
-    if (existing[0]) {
-      throw new AppError(409, 'ERR_EMAIL_EXISTS', 'An account with this email already exists');
-    }
+      const existing = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.email, body.email.toLowerCase()))
+        .limit(1);
+      if (existing[0]) {
+        throw new AppError(409, 'ERR_EMAIL_EXISTS', 'An account with this email already exists');
+      }
 
-    const passwordHash = await hashPassword(body.password);
-    const [user] = await db
-      .insert(users)
-      .values({
-        email: body.email.toLowerCase(),
-        passwordHash,
-        fullName: body.fullName,
-      })
-      .returning({ id: users.id, email: users.email, fullName: users.fullName });
+      const passwordHash = await hashPassword(body.password);
+      const [user] = await db
+        .insert(users)
+        .values({
+          email: body.email.toLowerCase(),
+          passwordHash,
+          fullName: body.fullName,
+        })
+        .returning({ id: users.id, email: users.email, fullName: users.fullName });
 
-    const [org] = await db
-      .insert(organizations)
-      .values({
-        name: body.organizationName,
-        slug: toSlug(body.organizationName),
-      })
-      .returning();
+      const [org] = await db
+        .insert(organizations)
+        .values({
+          name: body.organizationName,
+          slug: toSlug(body.organizationName),
+        })
+        .returning();
 
-    await withTenantTx(
-      org!.id,
-      async (tx) => {
-        const [adminRole] = await tx
-          .insert(roles)
-          .values({
-            tenantId: org!.id,
-            name: 'Org Admin',
-            description: 'Full organization governance and RBAC administration',
-            isSystem: true,
-          })
-          .returning();
-
-        await tx.insert(rolePermissions).values(
-          PERMISSIONS.map((permission) => ({
-            tenantId: org!.id,
-            roleId: adminRole!.id,
-            permission,
-          })),
-        );
-
-        const [employeeRole] = await tx
-          .insert(roles)
-          .values({
-            tenantId: org!.id,
-            name: 'Employee',
-            description: 'Submit and track own requests',
-            isSystem: true,
-          })
-          .returning();
-
-        await tx.insert(rolePermissions).values(
-          (['expense:create', 'expense:read_own', 'expense:cancel', 'procurement:create', 'procurement:read_own', 'procurement:cancel'] as const).map(
-            (permission) => ({
+      await withTenantTx(
+        org!.id,
+        async (tx) => {
+          const [adminRole] = await tx
+            .insert(roles)
+            .values({
               tenantId: org!.id,
-              roleId: employeeRole!.id,
+              name: 'Org Admin',
+              description: 'Full organization governance and RBAC administration',
+              isSystem: true,
+            })
+            .returning();
+
+          await tx.insert(rolePermissions).values(
+            PERMISSIONS.map((permission) => ({
+              tenantId: org!.id,
+              roleId: adminRole!.id,
               permission,
-            }),
-          ),
-        );
+            })),
+          );
 
-        await tx.insert(tenantMemberships).values({
-          tenantId: org!.id,
-          userId: user!.id,
-          roleId: adminRole!.id,
-          department: 'Executive',
-          status: 'ACTIVE',
-        });
-      },
-      db,
-    );
+          const [employeeRole] = await tx
+            .insert(roles)
+            .values({
+              tenantId: org!.id,
+              name: 'Employee',
+              description: 'Submit and track own requests',
+              isSystem: true,
+            })
+            .returning();
 
-    const memberships = await listTenants(user!.id);
-    const token = await signAccessToken(
-      { sub: user!.id, activeTenantId: org!.id },
-      deps.jwtSecret,
-    );
-    setAuthCookie(reply, token, deps.isProduction);
+          await tx.insert(rolePermissions).values(
+            (['expense:create', 'expense:read_own', 'expense:cancel', 'procurement:create', 'procurement:read_own', 'procurement:cancel'] as const).map(
+              (permission) => ({
+                tenantId: org!.id,
+                roleId: employeeRole!.id,
+                permission,
+              }),
+            ),
+          );
 
-    return reply.status(201).send({
-      user,
-      activeTenantId: org!.id,
-      memberships,
-      token,
-    });
-  });
+          await tx.insert(tenantMemberships).values({
+            tenantId: org!.id,
+            userId: user!.id,
+            roleId: adminRole!.id,
+            department: 'Executive',
+            status: 'ACTIVE',
+          });
+        },
+        db,
+      );
 
-  app.post('/api/v1/auth/login', async (request, reply) => {
-    const body = LoginSchema.parse(request.body);
-    const db = resolveDb();
-    const email = body.email.toLowerCase();
+      const memberships = await listTenants(user!.id);
+      const token = await signAccessToken(
+        { sub: user!.id, activeTenantId: org!.id },
+        deps.jwtSecret,
+        jwtOptions,
+      );
+      setAuthCookie(reply, token, cookieConfig);
 
-    const credentials = await db.execute<{
-      id: string;
-      password_hash: string;
-      full_name: string;
-    }>(sql`SELECT id, password_hash, full_name FROM get_user_credentials_by_email(${email}::text)`);
-    const row = credentials.rows[0];
+      return reply.status(201).send({
+        user,
+        activeTenantId: org!.id,
+        memberships,
+        token,
+      });
+    },
+  );
 
-    if (!row || !(await verifyPassword(row.password_hash, body.password))) {
-      throw new AppError(401, 'ERR_INVALID_CREDENTIALS', 'Invalid email or password');
-    }
+  app.post(
+    '/api/v1/auth/login',
+    { config: authRateLimitConfig() },
+    async (request, reply) => {
+      const body = LoginSchema.parse(request.body);
+      const db = resolveDb();
+      const email = body.email.toLowerCase();
 
-    const user = { id: row.id, email, fullName: row.full_name };
-    const memberships = await listTenants(user.id);
-    const activeMemberships = memberships.filter((m) => m.status === 'ACTIVE');
-    if (activeMemberships.length === 0) {
-      throw new AppError(403, 'ERR_NO_ACTIVE_TENANT', 'User has no active organization membership');
-    }
+      const credentials = await db.execute<{
+        id: string;
+        password_hash: string;
+        full_name: string;
+      }>(sql`SELECT id, password_hash, full_name FROM get_user_credentials_by_email(${email}::text)`);
+      const row = credentials.rows[0];
 
-    const selected = body.tenantId
-      ? activeMemberships.find((m) => m.tenantId === body.tenantId)
-      : activeMemberships[0];
+      if (!row) {
+        await verifyPassword(DUMMY_PASSWORD_HASH, body.password);
+        throw invalidCredentials();
+      }
 
-    if (!selected) {
-      throw new AppError(403, 'ERR_FORBIDDEN', 'User does not have active membership in requested organization');
-    }
+      const memberships = await listTenants(row.id);
+      const activeMemberships = memberships.filter((m) => m.status === 'ACTIVE');
+      const selected = body.tenantId
+        ? activeMemberships.find((m) => m.tenantId === body.tenantId)
+        : activeMemberships[0];
 
-    const token = await signAccessToken(
-      { sub: user.id, activeTenantId: selected.tenantId },
-      deps.jwtSecret,
-    );
-    setAuthCookie(reply, token, deps.isProduction);
+      if (!selected) {
+        await verifyPassword(DUMMY_PASSWORD_HASH, body.password);
+        throw invalidCredentials();
+      }
 
-    return reply.send({
-      user,
-      activeTenantId: selected.tenantId,
-      memberships,
-      token,
-    });
-  });
+      if (!(await verifyPassword(row.password_hash, body.password))) {
+        throw invalidCredentials();
+      }
+
+      const user = { id: row.id, email, fullName: row.full_name };
+      const token = await signAccessToken(
+        { sub: user.id, activeTenantId: selected.tenantId },
+        deps.jwtSecret,
+        jwtOptions,
+      );
+      setAuthCookie(reply, token, cookieConfig);
+
+      return reply.send({
+        user,
+        activeTenantId: selected.tenantId,
+        memberships,
+        token,
+      });
+    },
+  );
 
   app.post('/api/v1/auth/switch-tenant', { preHandler: authenticate }, async (request, reply) => {
     const body = SwitchTenantSchema.parse(request.body);
@@ -202,8 +260,9 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
     const token = await signAccessToken(
       { sub: request.auth!.userId, activeTenantId: target.tenantId },
       deps.jwtSecret,
+      jwtOptions,
     );
-    setAuthCookie(reply, token, deps.isProduction);
+    setAuthCookie(reply, token, cookieConfig);
 
     return reply.send({
       activeTenantId: target.tenantId,
@@ -249,7 +308,7 @@ export async function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesD
   });
 
   app.post('/api/v1/auth/logout', async (_request, reply) => {
-    reply.clearCookie(AUTH_COOKIE_NAME, { path: '/' });
+    clearAuthCookie(reply, cookieConfig);
     return reply.send({ ok: true });
   });
 }

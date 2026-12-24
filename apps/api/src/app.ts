@@ -4,8 +4,10 @@ import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import { ZodError } from 'zod';
 import type { DbInstance, UserTenantSummary } from '@approval-engine/db';
-import { loadEnv } from './env';
+import { loadEnv, validateWebOrigin, type CookieSameSite } from './env';
+import { jwtExpirySeconds } from './lib/auth';
 import { AppError, getPgErrorCode } from './lib/errors';
+import { makeCsrfHook } from './plugins/csrf';
 import type { LoadTenantContextFn } from './plugins/rbac';
 import { registerAuditRoutes } from './routes/audit';
 import { registerAuthRoutes } from './routes/auth';
@@ -17,9 +19,15 @@ import { registerWebhooksRoutes } from './routes/webhooks';
 
 export interface AppDeps {
   jwtSecret?: string;
+  jwtIssuer?: string;
+  jwtAudience?: string;
+  jwtExpiresIn?: string;
   auditCheckpointKey?: string;
   webhookSecretKey?: string;
-  corsOrigin?: string;
+  webOrigin?: string;
+  cookieSameSite?: CookieSameSite;
+  cookieSecure?: boolean;
+  trustProxy?: boolean | number;
   isProduction?: boolean;
   db?: DbInstance;
   getUserTenantsFn?: (userId: string) => Promise<UserTenantSummary[]>;
@@ -31,12 +39,28 @@ export interface AppDeps {
 export async function buildApp(deps: AppDeps = {}): Promise<FastifyInstance> {
   const env = loadEnv();
   const jwtSecret = deps.jwtSecret ?? env.jwtSecret;
+  const jwtIssuer = deps.jwtIssuer ?? env.jwtIssuer;
+  const jwtAudience = deps.jwtAudience ?? env.jwtAudience;
+  const jwtExpiresIn = deps.jwtExpiresIn ?? env.jwtExpiresIn;
+  const cookieMaxAgeSeconds = jwtExpirySeconds(jwtExpiresIn);
   const auditCheckpointKey = deps.auditCheckpointKey ?? env.auditCheckpointKey;
   const webhookSecretKey = deps.webhookSecretKey ?? env.webhookSecretKey;
-  const corsOrigin = deps.corsOrigin ?? env.corsOrigin;
-  const isProduction = deps.isProduction ?? env.isProduction;
+  const webOrigin = validateWebOrigin(deps.webOrigin ?? env.webOrigin);
+  const cookieSameSite = deps.cookieSameSite ?? env.cookieSameSite;
+  const cookieSecure =
+    deps.cookieSecure ??
+    (deps.isProduction !== undefined ? deps.isProduction : env.cookieSecure);
+  if (cookieSameSite === 'none' && !cookieSecure) {
+    throw new Error('COOKIE_SAMESITE=none requires COOKIE_SECURE=true');
+  }
+  const trustProxy = deps.trustProxy ?? env.trustProxy;
+  const trustProxyOption =
+    typeof trustProxy === 'number'
+      ? (_address: string, hop: number): boolean => hop < trustProxy
+      : trustProxy;
 
   const app = Fastify({
+    trustProxy: trustProxyOption,
     logger: deps.loggerStream
       ? { level: 'info', stream: deps.loggerStream }
       : deps.skipDbStartupCheck
@@ -46,13 +70,18 @@ export async function buildApp(deps: AppDeps = {}): Promise<FastifyInstance> {
 
   await app.register(cookie);
   await app.register(cors, {
-    origin: corsOrigin.split(',').map((s) => s.trim()),
+    origin: webOrigin,
     credentials: true,
   });
   await app.register(rateLimit, {
     max: 300,
     timeWindow: '1 minute',
+    errorResponseBuilder: (_request, context) =>
+      new AppError(429, 'ERR_RATE_LIMITED', 'Too many requests', {
+        retryAfterSeconds: Math.ceil(context.ttl / 1000),
+      }),
   });
+  app.addHook('onRequest', makeCsrfHook(webOrigin));
 
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof ZodError) {
@@ -102,49 +131,42 @@ export async function buildApp(deps: AppDeps = {}): Promise<FastifyInstance> {
 
   app.get('/health', async () => ({ status: 'ok' }));
 
+  const jwtRouteDeps = {
+    jwtSecret,
+    jwtIssuer,
+    jwtAudience,
+    db: deps.db,
+    loadTenantContextFn: deps.loadTenantContextFn,
+  };
+
   await registerAuthRoutes(app, {
     jwtSecret,
-    isProduction,
+    jwtIssuer,
+    jwtAudience,
+    jwtExpiresIn,
+    cookieSameSite,
+    cookieSecure,
+    cookieMaxAgeSeconds,
     db: deps.db,
     getUserTenantsFn: deps.getUserTenantsFn,
   });
 
-  await registerRolesRoutes(app, {
-    jwtSecret,
-    db: deps.db,
-    loadTenantContextFn: deps.loadTenantContextFn,
-  });
+  await registerRolesRoutes(app, jwtRouteDeps);
 
-  await registerMembersRoutes(app, {
-    jwtSecret,
-    db: deps.db,
-    loadTenantContextFn: deps.loadTenantContextFn,
-  });
+  await registerMembersRoutes(app, jwtRouteDeps);
 
-  await registerPoliciesRoutes(app, {
-    jwtSecret,
-    db: deps.db,
-    loadTenantContextFn: deps.loadTenantContextFn,
-  });
+  await registerPoliciesRoutes(app, jwtRouteDeps);
 
-  await registerRequestsRoutes(app, {
-    jwtSecret,
-    db: deps.db,
-    loadTenantContextFn: deps.loadTenantContextFn,
-  });
+  await registerRequestsRoutes(app, jwtRouteDeps);
 
   await registerAuditRoutes(app, {
-    jwtSecret,
+    ...jwtRouteDeps,
     auditCheckpointKey,
-    db: deps.db,
-    loadTenantContextFn: deps.loadTenantContextFn,
   });
 
   await registerWebhooksRoutes(app, {
-    jwtSecret,
+    ...jwtRouteDeps,
     webhookSecretKey,
-    db: deps.db,
-    loadTenantContextFn: deps.loadTenantContextFn,
   });
 
   return app;

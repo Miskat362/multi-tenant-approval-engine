@@ -15,12 +15,17 @@ import { appendAuditLog } from '../services/audit.service';
 
 export interface RbacRoutesDeps {
   jwtSecret: string;
+  jwtIssuer?: string;
+  jwtAudience?: string;
   db?: DbInstance;
   loadTenantContextFn?: LoadTenantContextFn;
 }
 
 export async function registerRolesRoutes(app: FastifyInstance, deps: RbacRoutesDeps): Promise<void> {
-  const authenticate = makeAuthenticateHook(deps.jwtSecret);
+  const authenticate = makeAuthenticateHook(deps.jwtSecret, {
+    issuer: deps.jwtIssuer,
+    audience: deps.jwtAudience,
+  });
   const withAuthorizedTenantTx = makeTenantExecutor({
     db: deps.db,
     loadTenantContextFn: deps.loadTenantContextFn,

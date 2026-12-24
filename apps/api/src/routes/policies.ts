@@ -31,7 +31,10 @@ export async function registerPoliciesRoutes(
   app: FastifyInstance,
   deps: RbacRoutesDeps,
 ): Promise<void> {
-  const authenticate = makeAuthenticateHook(deps.jwtSecret);
+  const authenticate = makeAuthenticateHook(deps.jwtSecret, {
+    issuer: deps.jwtIssuer,
+    audience: deps.jwtAudience,
+  });
   const withAuthorizedTenantTx = makeTenantExecutor({
     db: deps.db,
     loadTenantContextFn: deps.loadTenantContextFn,

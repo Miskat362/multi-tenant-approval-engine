@@ -6,7 +6,54 @@ export interface AccessTokenPayload {
   activeTenantId: string;
 }
 
+export interface JwtConfig {
+  issuer: string;
+  audience: string;
+  expiresIn: string;
+}
+
 export const AUTH_COOKIE_NAME = 'approval_access_token';
+export const DEFAULT_JWT_ISSUER = 'aegisflow-api';
+export const DEFAULT_JWT_AUDIENCE = 'aegisflow-web';
+export const DEFAULT_JWT_EXPIRES_IN = '8h';
+
+export const DEFAULT_JWT_CONFIG: JwtConfig = {
+  issuer: DEFAULT_JWT_ISSUER,
+  audience: DEFAULT_JWT_AUDIENCE,
+  expiresIn: DEFAULT_JWT_EXPIRES_IN,
+};
+
+// Precomputed Argon2id hash (same default parameters as hashPassword) used to equalize
+// login failure timing for unknown emails and missing/suspended memberships.
+export const DUMMY_PASSWORD_HASH =
+  '$argon2id$v=19$m=65536,t=3,p=4$vtjhCkDHH7roMQaMYgkXxA$kPXPjzbatPmFQCUX8A9QLuvg0OXdrEbyAN2LGWLaLNI';
+
+export function jwtExpirySeconds(expiresIn: string): number {
+  const match = /^(\d+)([smhd])$/.exec(expiresIn);
+  if (!match) {
+    throw new Error('JWT_EXPIRES_IN must be a positive duration such as 8h, 30m, or 900s');
+  }
+  const amount = Number(match[1]);
+  const multipliers: Record<string, number> = {
+    s: 1,
+    m: 60,
+    h: 60 * 60,
+    d: 24 * 60 * 60,
+  };
+  const seconds = amount * multipliers[match[2]!]!;
+  if (!Number.isSafeInteger(seconds) || seconds <= 0) {
+    throw new Error('JWT_EXPIRES_IN must be a positive duration such as 8h, 30m, or 900s');
+  }
+  return seconds;
+}
+
+function resolveJwtConfig(options?: Partial<JwtConfig>): JwtConfig {
+  return {
+    issuer: options?.issuer ?? DEFAULT_JWT_CONFIG.issuer,
+    audience: options?.audience ?? DEFAULT_JWT_CONFIG.audience,
+    expiresIn: options?.expiresIn ?? DEFAULT_JWT_CONFIG.expiresIn,
+  };
+}
 
 export async function hashPassword(plain: string): Promise<string> {
   return argon2.hash(plain, { type: argon2.argon2id });
@@ -23,22 +70,33 @@ export async function verifyPassword(hash: string, plain: string): Promise<boole
 export async function signAccessToken(
   payload: AccessTokenPayload,
   secret: string,
+  options?: Partial<JwtConfig>,
 ): Promise<string> {
+  const config = resolveJwtConfig(options);
   const key = new TextEncoder().encode(secret);
   return new SignJWT({ activeTenantId: payload.activeTenantId })
     .setProtectedHeader({ alg: 'HS256' })
     .setSubject(payload.sub)
+    .setIssuer(config.issuer)
+    .setAudience(config.audience)
     .setIssuedAt()
-    .setExpirationTime('12h')
+    .setExpirationTime(config.expiresIn)
     .sign(key);
 }
 
 export async function verifyAccessToken(
   token: string,
   secret: string,
+  options?: Partial<JwtConfig>,
 ): Promise<AccessTokenPayload> {
+  const config = resolveJwtConfig(options);
   const key = new TextEncoder().encode(secret);
-  const { payload } = await jwtVerify(token, key, { algorithms: ['HS256'] });
+  const { payload } = await jwtVerify(token, key, {
+    algorithms: ['HS256'],
+    issuer: config.issuer,
+    audience: config.audience,
+    requiredClaims: ['exp'],
+  });
   if (typeof payload.sub !== 'string' || typeof payload.activeTenantId !== 'string') {
     throw new Error('Invalid token claims');
   }
