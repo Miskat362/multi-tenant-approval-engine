@@ -16,21 +16,22 @@ All endpoints return JSON. Tenant-scoped routes require authentication via HTTP-
 | HTTP Status | Code | Meaning |
 |---|---|---|
 | `400` | `ERR_VALIDATION` / `ERR_INVALID_ROLE` / `ERR_NO_MATCHING_POLICY` | Zod schema failure or domain rule violation |
-| `401` | `ERR_UNAUTHORIZED` / `ERR_INVALID_CREDENTIALS` | Missing, invalid, or expired JWT |
-| `403` | `ERR_FORBIDDEN` / `ERR_SELF_APPROVAL_FORBIDDEN` / `ERR_ROLE_MISMATCH` | Missing RBAC permission, suspended membership, or self-approval attempt |
+| `401` | `ERR_UNAUTHORIZED` / `ERR_INVALID_CREDENTIALS` | Missing, invalid, or expired JWT, or generic login failure |
+| `403` | `ERR_FORBIDDEN` / `ERR_CSRF` / `ERR_SELF_APPROVAL_FORBIDDEN` / `ERR_ROLE_MISMATCH` | Missing RBAC permission, CSRF origin mismatch, suspended membership, or self-approval attempt |
 | `404` | `ERR_NOT_FOUND` | Resource missing or isolated to another tenant by PostgreSQL RLS |
 | `409` | `ERR_CONCURRENT_MODIFICATION` / `ERR_INVALID_STATE` / `ERR_CONFLICT` | Stale `expectedVersion` optimistic lock mismatch or duplicate key |
+| `429` | `ERR_RATE_LIMITED` | Rate limit exceeded (`Retry-After` header included) |
 
 ---
 
 ## Health & Authentication
 
 - `GET /health` → `200 { "status": "ok" }`
-- `POST /api/v1/auth/register` — Creates user + organization + default `Org Admin` & `Employee` roles + membership. Body: `{ email, password, fullName, organizationName }`.
-- `POST /api/v1/auth/login` — Verifies Argon2id password and sets active tenant JWT. Body: `{ email, password, tenantId? }`.
+- `POST /api/v1/auth/register` — Creates user + organization + default `Org Admin` & `Employee` roles + membership. Body: `{ email, password, fullName, organizationName }`. Rate limited to 5 req/min per IP + lowercased email; requires matching `Origin`/`Referer` (`WEB_ORIGIN`). Returns `409 ERR_EMAIL_EXISTS` on duplicate email.
+- `POST /api/v1/auth/login` — Verifies Argon2id password and sets active tenant JWT. Body: `{ email, password, tenantId? }`. Rate limited to 5 req/min per IP + lowercased email; requires matching `Origin`/`Referer`; all failures return generic `401 ERR_INVALID_CREDENTIALS`.
 - `POST /api/v1/auth/switch-tenant` — Re-issues JWT for another active organization membership. Body: `{ tenantId }`.
 - `GET /api/v1/auth/me` — Returns `{ user, activeTenantId, memberships, activePermissions }`.
-- `POST /api/v1/auth/logout` — Clears session cookie.
+- `POST /api/v1/auth/logout` — Clears session cookie with the same attributes used when setting it.
 
 ---
 

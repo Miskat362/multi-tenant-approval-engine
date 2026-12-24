@@ -50,7 +50,8 @@ Deploy two Node.js services from this monorepo:
 - **API Service (`apps/api`):**
   - Build: `pnpm install --frozen-lockfile`
   - Start: `pnpm --filter @approval-engine/api start`
-  - Env: `NODE_ENV=production`, `API_PORT=4000`, `DATABASE_URL`, `JWT_SECRET` (32+ random chars), `AUDIT_CHECKPOINT_KEY` (32+ random bytes), `CORS_ORIGIN=https://<your-web-domain>`
+  - Env: `NODE_ENV=production`, `API_PORT=4000`, `DATABASE_URL`, `JWT_SECRET` (32+ random bytes), `AUDIT_CHECKPOINT_KEY` (32+ random bytes), `WEBHOOK_SECRET_KEY`, `WEB_ORIGIN=https://<your-web-domain>`, `COOKIE_SAMESITE` (`lax|strict|none`, default `lax`), `COOKIE_SECURE` (default `true` in production; required `true` when `COOKIE_SAMESITE=none`), `TRUST_PROXY` (`true`/`false` or hop count; use `1` on Render), optional `JWT_ISSUER`, `JWT_AUDIENCE`, `JWT_EXPIRES_IN` (default `8h`)
+  - Cross-site deployments (web domain and API domain on different sites): set `COOKIE_SAMESITE=none` and `COOKIE_SECURE=true`, and set `WEB_ORIGIN` to the exact web origin (no path/trailing slash) for CORS + CSRF.
 - **Worker Service (`apps/worker`):**
   - Build: `pnpm install --frozen-lockfile`
   - Start: `pnpm --filter @approval-engine/worker start`

@@ -63,6 +63,9 @@ A portfolio-grade enterprise SaaS platform for company expense & procurement app
 - **Database (Neon):** Set `DATABASE_MIGRATOR_URL` to your Neon owner connection string to run `pnpm db:migrate && pnpm db:seed`, then point `DATABASE_URL` at the `app_runtime` role so `FORCE ROW LEVEL SECURITY` is active in production.
 - **Redis (Redis Cloud):** Set `REDIS_URL` for `apps/worker`.
 - **API & Worker (Render / Fly.io / Railway):** Deploy `apps/api` (`pnpm --filter @approval-engine/api start`) and `apps/worker` (`pnpm --filter @approval-engine/worker start`).
+  - Set `WEB_ORIGIN` to the exact web origin (no path or trailing slash); CORS allows credentials only for that origin and CSRF checks require it.
+  - If web and API are on different sites (for example Vercel + Render), set `COOKIE_SAMESITE=none` together with `COOKIE_SECURE=true` so the HTTP-only auth cookie is stored and sent cross-site; same-site deployments can keep `COOKIE_SAMESITE=lax`. Auth cookies are always `HttpOnly` with `Path=/`.
+  - On Render (or any reverse proxy), set `TRUST_PROXY=1` (or the proxy hop count) so rate limiting sees real client IPs. `JWT_EXPIRES_IN` defaults to `8h`.
 - **Web (Vercel):** Deploy `apps/web` with `NEXT_PUBLIC_API_URL` pointing to your API URL.
 
 ## Documentation
